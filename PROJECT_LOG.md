@@ -4,6 +4,14 @@ This file records changes to the reusable in-house single-cell RNA-seq
 preprocessing pipelines. All project files are maintained under
 `D:/Xiaonan/CODEX_projects/Inhouse_scripts/Inhouse_scripts`.
 
+## 2026-11-27
+
+- Added `VlnPlot_fc()` for sample-level Seurat-style featureCounts violins
+  using raw counts, CPM, or log2(CPM + 1).
+- Added `plot_edgeR_MA()` for threshold-based MA plots with directional
+  gene labelling, plus the supplied `EDGER_MA_COLORS` palette.
+- Added Roxygen parameter and return documentation and README examples.
+
 ## 2026-10-25
 
 ### Audit

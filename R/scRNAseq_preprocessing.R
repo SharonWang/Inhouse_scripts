@@ -102,6 +102,17 @@ BULK_VIOLIN_MACARON_COLORS <- c(
 )
 
 
+#' Direction colours for edgeR MA plots
+#'
+#' @return Named hexadecimal character vector for Up, Down, and NS genes.
+EDGER_MA_COLORS <- c(
+    Up = "#D87A91",
+    Down = "#69A9A4",
+    NS = "#D5D8DB"
+)
+
+
+
 #' Diverging palette for differential-expression heatmaps
 #'
 #' A reusable blue-white-red palette supplied with [plot_de_heatmap()]. The
@@ -3603,6 +3614,518 @@ collect_edgeR_pairwise <- function(de_list, name_sep = "__") {
 # =============================================================================
 
 
+#' Plot average expression versus fold change from edgeR results
+#'
+#' This MA plot shows each gene's logCPM and logFC. Positive logFC indicates
+#' higher expression in group2 for the repository's pairwise edgeR results.
+#' Up and Down classifications use FDR, absolute logFC, and optional logCPM
+#' cutoffs. Non-significant genes are drawn behind significant genes.
+#'
+#' @param object [edgeR_pairwise()] output or results data frame with numeric
+#'   `logFC`, `logCPM`, and `FDR` columns.
+#' @param group1 Reference-group label. Defaults to the result object's
+#'   `group1` or `"Group 1"` for a standalone table.
+#' @param group2 Comparison-group label. Defaults to the result object's
+#'   `group2` or `"Group 2"` for a standalone table.
+#' @param fdr_cutoff Exclusive upper FDR threshold in [0, 1].
+#' @param logfc_cutoff Inclusive minimum absolute log2 fold change.
+#' @param logcpm_cutoff Inclusive minimum logCPM for significance, or
+#'   `NULL` to omit the expression cutoff.
+#' @param label_top Maximum number of significant genes labelled per direction,
+#'   ordered by ascending FDR and then descending absolute logFC. Use zero
+#'   to disable automatic labels.
+#' @param label_genes Optional symbols, gene IDs, or row names to label
+#'   regardless of significance.
+#' @param gene_col Gene-symbol column. Gene IDs and row names provide fallbacks.
+#' @param point_size Size of each gene point.
+#' @param point_alpha Opacity of gene points.
+#' @param label_size Text size of repelled gene labels.
+#' @param cols Named colours for `Up`, `Down`, and `NS`.
+#'   Defaults to [EDGER_MA_COLORS].
+#' @param xlim,ylim Optional two-element display ranges for logCPM and logFC.
+#'   Zooming retains the full plotting data and legend counts.
+#' @param title Optional plot title. Defaults to group2 versus group1.
+#' @param show_thresholds Whether to draw logFC and logCPM cutoff lines.
+#' @param show_counts Whether to include classification counts in the legend.
+#' @param seed Random seed for ggrepel label placement.
+#' @return A ggplot object containing the plotted gene data and classifications.
+#' @details Requires ggplot2, with ggrepel required when labelling is requested.
+plot_edgeR_MA <- function(
+    object,
+    group1 = NULL,
+    group2 = NULL,
+    fdr_cutoff = 0.05,
+    logfc_cutoff = 0.5,
+    logcpm_cutoff = 1,
+    label_top = 15,
+    label_genes = NULL,
+    gene_col = "gene_name",
+    point_size = 1.4,
+    point_alpha = 0.75,
+    label_size = 3.5,
+    cols = EDGER_MA_COLORS,
+    xlim = NULL,
+    ylim = NULL,
+    title = NULL,
+    show_thresholds = TRUE,
+    show_counts = TRUE,
+    seed = 1234
+) {
+
+    # --------------------------------------------------
+    # 1. Check packages and parameters
+    # --------------------------------------------------
+
+    if (!requireNamespace("ggplot2", quietly = TRUE)) {
+        stop("ggplot2 is required.")
+    }
+
+    if (!is.numeric(label_top) || length(label_top) != 1L ||
+        !is.finite(label_top) || label_top < 0 || label_top != floor(label_top)) {
+        stop("label_top must be a non-negative integer.")
+    }
+
+    if ((label_top > 0 || length(label_genes) > 0) &&
+        !requireNamespace("ggrepel", quietly = TRUE)) {
+        stop("ggrepel is required for gene labelling.")
+    }
+
+    if (!is.numeric(fdr_cutoff) ||
+        length(fdr_cutoff) != 1L ||
+        !is.finite(fdr_cutoff) ||
+        fdr_cutoff < 0 ||
+        fdr_cutoff > 1) {
+        stop("fdr_cutoff must be between 0 and 1.")
+    }
+
+    if (!is.numeric(logfc_cutoff) ||
+        length(logfc_cutoff) != 1L ||
+        !is.finite(logfc_cutoff) ||
+        logfc_cutoff < 0) {
+        stop("logfc_cutoff must be non-negative.")
+    }
+
+    if (!is.null(logcpm_cutoff)) {
+
+        if (!is.numeric(logcpm_cutoff) ||
+            length(logcpm_cutoff) != 1L ||
+            !is.finite(logcpm_cutoff)) {
+            stop("logcpm_cutoff must be NULL or a finite number.")
+        }
+    }
+
+    if (!all(c("Up", "Down", "NS") %in% names(cols))) {
+        stop("cols must contain named colours: Up, Down and NS.")
+    }
+
+    # --------------------------------------------------
+    # 2. Extract edgeR results
+    # --------------------------------------------------
+
+    if (is.data.frame(object)) {
+
+        dat <- as.data.frame(object)
+
+    } else if (is.list(object) &&
+               is.data.frame(object$results)) {
+
+        dat <- as.data.frame(object$results)
+
+        if (is.null(group1)) {
+            group1 <- object$group1
+        }
+
+        if (is.null(group2)) {
+            group2 <- object$group2
+        }
+
+    } else {
+
+        stop(
+            "Provide an edgeR result object ",
+            "or its results data.frame."
+        )
+    }
+
+    if (is.null(group1)) group1 <- "Group 1"
+    if (is.null(group2)) group2 <- "Group 2"
+
+    required <- c("logFC", "logCPM", "FDR")
+
+    missing_cols <- setdiff(required, colnames(dat))
+
+    if (length(missing_cols)) {
+        stop(
+            "Missing columns: ",
+            paste(missing_cols, collapse = ", ")
+        )
+    }
+
+    if (!all(vapply(dat[required], is.numeric, logical(1)))) {
+        stop("logFC, logCPM and FDR must be numeric.")
+    }
+
+    # --------------------------------------------------
+    # 3. Prepare gene symbols
+    # --------------------------------------------------
+
+    if (gene_col %in% colnames(dat)) {
+
+        dat$Symbol <- as.character(dat[[gene_col]])
+
+    } else if ("gene_id" %in% colnames(dat)) {
+
+        dat$Symbol <- as.character(dat$gene_id)
+
+    } else {
+
+        dat$Symbol <- rownames(dat)
+    }
+
+    missing_symbol <- is.na(dat$Symbol) |
+        dat$Symbol == ""
+
+    fallback <- if ("gene_id" %in% colnames(dat)) {
+        as.character(dat$gene_id)
+    } else {
+        rownames(dat)
+    }
+
+    dat$Symbol[missing_symbol] <- fallback[missing_symbol]
+    missing_symbol <- is.na(dat$Symbol) | dat$Symbol == ""
+    dat$Symbol[missing_symbol] <- rownames(dat)[missing_symbol]
+
+    # Unique identifier for each result row
+    dat$.plot_id <- seq_len(nrow(dat))
+
+    # --------------------------------------------------
+    # 4. Remove invalid expression and logFC values
+    # --------------------------------------------------
+
+    dat <- dat[
+        is.finite(dat$logFC) &
+        is.finite(dat$logCPM),
+        ,
+        drop = FALSE
+    ]
+
+    if (!nrow(dat)) {
+        stop("No valid genes available for plotting.")
+    }
+
+    # --------------------------------------------------
+    # 5. Reclassify DE genes
+    # --------------------------------------------------
+
+    significant <- is.finite(dat$FDR) &
+        dat$FDR < fdr_cutoff
+
+    # Additional average expression cutoff
+    if (!is.null(logcpm_cutoff)) {
+
+        significant <- significant &
+            dat$logCPM >= logcpm_cutoff
+    }
+
+    # Positive logFC = higher in group2
+    # Negative logFC = higher in group1
+
+    dat$Direction <- "NS"
+
+    dat$Direction[
+        significant &
+        dat$logFC > 0 &
+        dat$logFC >= logfc_cutoff
+    ] <- "Up"
+
+    dat$Direction[
+        significant &
+        dat$logFC < 0 &
+        dat$logFC <= -logfc_cutoff
+    ] <- "Down"
+
+    dat$Direction <- factor(
+        dat$Direction,
+        levels = c("NS", "Down", "Up")
+    )
+
+    # Plot NS genes first, significant genes on top
+    dat <- dat[
+        order(dat$Direction),
+        ,
+        drop = FALSE
+    ]
+
+    # --------------------------------------------------
+    # 6. Count DE genes
+    # --------------------------------------------------
+
+    n_up <- sum(dat$Direction == "Up")
+    n_down <- sum(dat$Direction == "Down")
+    n_ns <- sum(dat$Direction == "NS")
+
+    if (show_counts) {
+
+        legend_labels <- c(
+            Up = paste0(
+                group2, " higher (", n_up, ")"
+            ),
+            Down = paste0(
+                group1, " higher (", n_down, ")"
+            ),
+            NS = paste0(
+                "NS (", n_ns, ")"
+            )
+        )
+
+    } else {
+
+        legend_labels <- c(
+            Up = paste0(group2, " higher"),
+            Down = paste0(group1, " higher"),
+            NS = "NS"
+        )
+    }
+
+    # --------------------------------------------------
+    # 7. Select genes for labelling
+    # --------------------------------------------------
+
+    select_top <- function(direction) {
+
+        tmp <- dat[
+            dat$Direction == direction,
+            ,
+            drop = FALSE
+        ]
+
+        # Prioritize FDR, followed by absolute logFC
+        tmp <- tmp[
+            order(tmp$FDR, -abs(tmp$logFC)),
+            ,
+            drop = FALSE
+        ]
+
+        head(tmp, label_top)
+    }
+
+    label_df <- dat[FALSE, , drop = FALSE]
+
+    if (label_top > 0) {
+
+        label_df <- rbind(
+            select_top("Up"),
+            select_top("Down")
+        )
+    }
+
+    # Add manually selected genes
+    # These can include non-significant genes
+
+    if (length(label_genes) > 0) {
+
+        matched <- dat$Symbol %in% label_genes
+
+        if ("gene_id" %in% colnames(dat)) {
+
+            matched <- matched |
+                dat$gene_id %in% label_genes
+        }
+
+        matched <- matched |
+            rownames(dat) %in% label_genes
+
+        label_df <- rbind(
+            label_df,
+            dat[matched, , drop = FALSE]
+        )
+    }
+
+    # Remove duplicated result rows
+    label_df <- label_df[
+        !duplicated(label_df$.plot_id),
+        ,
+        drop = FALSE
+    ]
+
+    # --------------------------------------------------
+    # 8. Prepare plot title
+    # --------------------------------------------------
+
+    if (is.null(title)) {
+        title <- paste(group2, "vs", group1)
+    }
+
+    # --------------------------------------------------
+    # 9. Initialize MA plot
+    # --------------------------------------------------
+
+    p <- ggplot2::ggplot(
+        dat,
+        ggplot2::aes(
+            x = logCPM,
+            y = logFC,
+            colour = Direction
+        )
+    ) +
+
+        ggplot2::geom_hline(
+            yintercept = 0,
+            colour = "grey45",
+            linewidth = 0.4
+        )
+
+    # --------------------------------------------------
+    # 10. Add logFC and logCPM threshold lines
+    # --------------------------------------------------
+
+    if (show_thresholds && logfc_cutoff > 0) {
+
+        p <- p +
+
+            ggplot2::geom_hline(
+                yintercept = c(
+                    -logfc_cutoff,
+                    logfc_cutoff
+                ),
+                linetype = "dashed",
+                colour = "grey55",
+                linewidth = 0.4
+            )
+    }
+
+    if (show_thresholds && !is.null(logcpm_cutoff)) {
+
+        p <- p +
+
+            ggplot2::geom_vline(
+                xintercept = logcpm_cutoff,
+                linetype = "dashed",
+                colour = "grey55",
+                linewidth = 0.4
+            )
+    }
+
+    # --------------------------------------------------
+    # 11. Add points and plot styling
+    # --------------------------------------------------
+
+    p <- p +
+
+        ggplot2::geom_point(
+            size = point_size,
+            alpha = point_alpha,
+            stroke = 0
+        ) +
+
+        ggplot2::scale_colour_manual(
+            values = cols,
+            breaks = c("Up", "Down", "NS"),
+            labels = function(breaks) unname(legend_labels[breaks]),
+            drop = FALSE
+        ) +
+
+        ggplot2::labs(
+            title = title,
+            x = expression(Average~log[2]~CPM),
+            y = expression(log[2]~fold~change),
+            colour = NULL
+        ) +
+
+        ggplot2::theme_classic(base_size = 12) +
+
+        ggplot2::theme(
+
+            plot.title = ggplot2::element_text(
+                size = 14,
+                face = "bold",
+                hjust = 0.5,
+                colour = "black"
+            ),
+
+            axis.title = ggplot2::element_text(
+                size = 12,
+                colour = "black"
+            ),
+
+            axis.text = ggplot2::element_text(
+                size = 11,
+                colour = "black"
+            ),
+
+            axis.line = ggplot2::element_line(
+                linewidth = 0.5,
+                colour = "black"
+            ),
+
+            axis.ticks = ggplot2::element_line(
+                linewidth = 0.5,
+                colour = "black"
+            ),
+
+            legend.position = "top",
+
+            legend.text = ggplot2::element_text(
+                size = 10,
+                colour = "black"
+            ),
+
+            legend.title = ggplot2::element_blank(),
+
+            plot.margin = ggplot2::margin(
+                10, 15, 10, 10
+            )
+        ) +
+
+        ggplot2::guides(
+            colour = ggplot2::guide_legend(
+                override.aes = list(
+                    size = 3,
+                    alpha = 1
+                )
+            )
+        )
+
+    # --------------------------------------------------
+    # 12. Add gene labels
+    # --------------------------------------------------
+
+    if (nrow(label_df) > 0) {
+
+        p <- p +
+
+            ggrepel::geom_text_repel(
+                data = label_df,
+                ggplot2::aes(label = Symbol),
+                colour = "black",
+                size = label_size,
+                fontface = "italic",
+                box.padding = 0.4,
+                point.padding = 0.2,
+                segment.colour = "grey55",
+                segment.size = 0.3,
+                min.segment.length = 0,
+                max.overlaps = Inf,
+                seed = seed,
+                show.legend = FALSE
+            )
+    }
+
+    # --------------------------------------------------
+    # 13. Set axis limits without removing data
+    # --------------------------------------------------
+
+    p <- p +
+
+        ggplot2::coord_cartesian(
+            xlim = xlim,
+            ylim = ylim
+        )
+
+    return(p)
+}
+
+
 #' Plot a principal-component analysis of bulk or pseudobulk RNA-seq samples
 #'
 #' Prepare a validated featureCounts project for exploratory sample-level PCA,
@@ -4750,6 +5273,373 @@ plot_bulk_qc <- function(
         metadata = meta,
         colors = colors
     )
+}
+
+
+#' Plot featureCounts expression with Seurat-style violins
+#'
+#' Each observation is one sample in the featureCounts project. CPM uses
+#' effective library sizes estimated by edgeR over all input genes. The
+#' logCPM option plots log2(CPM + 1). A temporary Seurat object holds only the
+#' selected features.
+#'
+#' @param object FeatureCounts project list with a gene-by-sample count matrix
+#'   (`counts`), sample `metadata`, and row-aligned `genes` annotation.
+#' @param features Character vector of count row IDs or `genes$gene_name`
+#'   symbols. IDs take precedence. Missing features warn and ambiguous symbols
+#'   require an explicit ID.
+#' @param group.by Name of the sample metadata column defining violin groups.
+#' @param split.by Optional metadata column used to split violins. Use
+#'   `"ident"` to split by the temporary object's active identities.
+#' @param group.order Optional ordering listing every observed group once.
+#' @param expression Expression scale, one of `"logCPM"`, `"CPM"`, or
+#'   `"counts"`.
+#' @param norm.method Library normalization method for
+#'   [edgeR::calcNormFactors()] when using CPM or logCPM.
+#' @param cols Optional Seurat-compatible group or split colour vector.
+#' @param pt.size Point size for individual sample values.
+#' @param alpha Opacity of sample points.
+#' @param adjust Violin density bandwidth multiplier.
+#' @param ncol Number of columns for combined feature panels.
+#' @param sort Whether to order groups by mean expression. Seurat also
+#'   accepts `"increasing"` or `"decreasing"`.
+#' @param y.max Optional upper limit on the expression axis.
+#' @param same.y.lims Whether feature panels share expression-axis limits.
+#' @param split.plot Whether to render split groups in one violin shape.
+#' @param stack Whether to stack feature panels.
+#' @param flip Whether to flip the plot orientation.
+#' @param fill.by Fill mapping for stacked plots, `"feature"` or `"ident"`.
+#' @param combine Whether to combine feature panels into one plot.
+#' @param add.noise Whether Seurat adds small plotting noise (default false).
+#' @param ... Additional arguments to [Seurat::VlnPlot()], such as `raster`.
+#' @return A Seurat combined plot when `combine = TRUE`, or a list of ggplot
+#'   objects when false. The input project is unchanged.
+#' @details Requires Seurat and SeuratObject with layer support. Normalized
+#'   expression also requires edgeR. Plot values summarize expression at the
+#'   sample level.
+VlnPlot_fc <- function(
+    object,
+    features,
+    group.by,
+    split.by = NULL,
+    group.order = NULL,
+    expression = c("logCPM", "CPM", "counts"),
+    norm.method = "TMM",
+    cols = NULL,
+    pt.size = NULL,
+    alpha = 1,
+    adjust = 1,
+    ncol = NULL,
+    sort = FALSE,
+    y.max = NULL,
+    same.y.lims = FALSE,
+    split.plot = FALSE,
+    stack = FALSE,
+    flip = FALSE,
+    fill.by = "feature",
+    combine = TRUE,
+    add.noise = FALSE,
+    ...
+) {
+
+    # --------------------------------------------------
+    # 1. Check packages and input object
+    # --------------------------------------------------
+
+    if (!requireNamespace("Seurat", quietly = TRUE)) {
+        stop("Package 'Seurat' is required.")
+    }
+
+    if (!requireNamespace("SeuratObject", quietly = TRUE)) {
+        stop("Package 'SeuratObject' is required.")
+    }
+
+    expression <- match.arg(expression)
+
+    required <- c("counts", "metadata", "genes")
+
+    missing_fields <- setdiff(required, names(object))
+
+    if (length(missing_fields)) {
+        stop(
+            "Missing object components: ",
+            paste(missing_fields, collapse = ", ")
+        )
+    }
+
+    if (!is.list(object)) {
+        stop("object must be a featureCounts project list.")
+    }
+
+    counts <- object$counts
+    meta <- as.data.frame(object$metadata)
+    genes <- as.data.frame(object$genes)
+
+    # --------------------------------------------------
+    # 2. Validate sample and gene ordering
+    # --------------------------------------------------
+
+    if (is.null(rownames(counts)) || is.null(colnames(counts)) ||
+        anyDuplicated(rownames(counts)) || anyDuplicated(colnames(counts))) {
+        stop("Counts must have unique gene and sample names.")
+    }
+
+    if (!identical(colnames(counts), rownames(meta))) {
+        stop("Counts and metadata are not aligned.")
+    }
+
+    if (!identical(rownames(counts), rownames(genes))) {
+        stop("Counts and gene annotation are not aligned.")
+    }
+
+    if (length(group.by) != 1L || is.na(group.by) ||
+        !group.by %in% colnames(meta)) {
+        stop("Metadata column not found: ", group.by)
+    }
+
+    if (!is.null(split.by) &&
+        (length(split.by) != 1L || is.na(split.by) ||
+         !split.by %in% c("ident", colnames(meta)))) {
+        stop("Metadata column not found: ", split.by)
+    }
+
+    # --------------------------------------------------
+    # 3. Match features by Ensembl ID or gene symbol
+    # --------------------------------------------------
+
+    features <- unique(as.character(features))
+
+    if (!length(features) || anyNA(features) ||
+        any(features == "")) {
+        stop("Provide valid gene symbols or Ensembl IDs.")
+    }
+
+    gene_ids <- rownames(counts)
+
+    gene_symbols <- if ("gene_name" %in% colnames(genes)) {
+        as.character(genes$gene_name)
+    } else {
+        rep(NA_character_, nrow(genes))
+    }
+
+    feature_index <- vapply(
+        features,
+        function(feature) {
+
+            # First match Ensembl ID
+            idx <- match(feature, gene_ids)
+
+            if (!is.na(idx)) {
+                return(idx)
+            }
+
+            # Then match gene symbol
+            idx <- which(
+                !is.na(gene_symbols) &
+                gene_symbols == feature
+            )
+
+            if (length(idx) > 1L) {
+                stop(
+                    "Multiple gene IDs found for ", feature,
+                    ": ", paste(gene_ids[idx], collapse = ", "),
+                    ". Please specify an Ensembl ID."
+                )
+            }
+
+            if (length(idx) == 0L) {
+                return(NA_integer_)
+            }
+
+            idx
+        },
+        integer(1)
+    )
+
+    missing_features <- features[is.na(feature_index)]
+
+    if (length(missing_features)) {
+        warning(
+            "Features not found: ",
+            paste(missing_features, collapse = ", ")
+        )
+    }
+
+    keep <- !is.na(feature_index)
+
+    features <- features[keep]
+    feature_index <- feature_index[keep]
+
+    if (!length(features)) {
+        stop("None of the requested features were found.")
+    }
+
+    # Seurat automatically modifies certain feature names
+    if (any(grepl("[_|]", features))) {
+        stop("Use gene symbols or IDs without '_' or '|'.")
+    }
+
+    if (any(features %in% colnames(meta))) {
+        stop("Requested feature names overlap metadata columns.")
+    }
+
+    # --------------------------------------------------
+    # 4. Extract raw counts
+    # --------------------------------------------------
+
+    selected_counts <- counts[
+        feature_index, ,
+        drop = FALSE
+    ]
+
+    rownames(selected_counts) <- features
+
+    # --------------------------------------------------
+    # 5. Calculate normalized expression
+    #    Normalization uses ALL genes, not just features
+    # --------------------------------------------------
+
+    if (expression == "counts") {
+
+        plot_matrix <- selected_counts
+
+    } else {
+
+        if (!requireNamespace("edgeR", quietly = TRUE)) {
+            stop("Package 'edgeR' is required for normalization.")
+        }
+
+        if (any(colSums(counts) <= 0)) {
+            stop("One or more samples have zero library size.")
+        }
+
+        dge <- edgeR::DGEList(counts = counts)
+
+        dge <- edgeR::calcNormFactors(
+            dge,
+            method = norm.method
+        )
+
+        effective_lib_sizes <-
+            dge$samples$lib.size *
+            dge$samples$norm.factors
+
+        plot_matrix <- sweep(
+            selected_counts,
+            MARGIN = 2,
+            STATS = effective_lib_sizes,
+            FUN = "/"
+        ) * 1e6
+
+        if (expression == "logCPM") {
+            plot_matrix <- log2(plot_matrix + 1)
+        }
+    }
+
+    # --------------------------------------------------
+    # 6. Set group ordering
+    # --------------------------------------------------
+
+    group_values <- as.character(meta[[group.by]])
+
+    if (anyNA(group_values) || any(group_values == "")) {
+        stop("Missing group labels in: ", group.by)
+    }
+
+    if (!is.null(group.order)) {
+
+        if (anyDuplicated(group.order) ||
+            !setequal(unique(group_values), group.order)) {
+            stop(
+                "group.order must contain each observed group ",
+                "exactly once."
+            )
+        }
+
+        meta[[group.by]] <- factor(
+            group_values,
+            levels = group.order
+        )
+
+    } else if (is.factor(meta[[group.by]])) {
+
+        meta[[group.by]] <- droplevels(meta[[group.by]])
+
+    } else {
+
+        meta[[group.by]] <- factor(group_values)
+
+    }
+
+    if (!is.null(split.by) && split.by != "ident") {
+
+        if (anyNA(meta[[split.by]])) {
+            stop("Missing split labels in: ", split.by)
+        }
+
+        meta[[split.by]] <- if (is.factor(meta[[split.by]])) {
+            droplevels(meta[[split.by]])
+        } else {
+            factor(meta[[split.by]])
+        }
+    }
+
+    # --------------------------------------------------
+    # 7. Create a temporary Seurat object
+    # --------------------------------------------------
+
+    seu <- SeuratObject::CreateSeuratObject(
+        counts = selected_counts,
+        meta.data = meta,
+        assay = "RNA",
+        min.cells = 0,
+        min.features = 0,
+        project = "FeatureCounts"
+    )
+
+    if (expression != "counts") {
+        seu <- SeuratObject::SetAssayData(
+            object = seu,
+            assay = "RNA",
+            layer = "data",
+            new.data = plot_matrix
+        )
+    }
+
+    seu <- SeuratObject::`Idents<-`(
+        seu,
+        value = meta[[group.by]]
+    )
+
+    # --------------------------------------------------
+    # 8. Use the original Seurat VlnPlot engine
+    # --------------------------------------------------
+
+    p <- Seurat::VlnPlot(
+        object = seu,
+        features = features,
+        assay = "RNA",
+        layer = if (expression == "counts") "counts" else "data",
+        group.by = group.by,
+        split.by = split.by,
+        cols = cols,
+        pt.size = pt.size,
+        alpha = alpha,
+        adjust = adjust,
+        ncol = ncol,
+        sort = sort,
+        y.max = y.max,
+        same.y.lims = same.y.lims,
+        split.plot = split.plot,
+        stack = stack,
+        flip = flip,
+        fill.by = fill.by,
+        combine = combine,
+        add.noise = add.noise,
+        ...
+    )
+
+    return(p)
 }
 
 

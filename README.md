@@ -562,6 +562,8 @@ and viridisLite in the functions that require them.
 | Bulk/pseudobulk visualization | `plot_bulk_pca()` | Filters and normalizes sample-level counts, selects variable genes, calculates PCA, and builds a configurable publication-style sample plot. | Plot, PCA fit and scores, log2 CPM, selected genes, variance summaries, DGEList, and palettes. |
 | Bulk/pseudobulk quality-control visualization | `plot_bulk_qc()` | Calculates count-matrix library sizes and plots selected sample-level read, assignment, and library metrics in faceted panels. | Combined patchwork figure, individual metric plots, plotting metadata, and colour mapping. |
 | Bulk/pseudobulk expression visualization | `plot_bulk_violin()` | Plots selected genes from a reusable prepared normalized-expression object, with optional boxplots, sample points, and split facets. | Plot, long-format expression data, per-panel summaries, gene mapping, log2 CPM, DGEList, normalization settings, and colours. |
+| FeatureCounts expression visualization | `VlnPlot_fc()` | Draws Seurat-style sample-level violins directly from a featureCounts project. | Combined plot or list of ggplots. |
+| Differential-expression visualization | `plot_edgeR_MA()` | Plots average logCPM against logFC, with threshold-based colours and optional gene labels. | ggplot object. |
 | Gene-program expression heatmap | `plot_gene_set_heatmap()` | Resolves named gene sets from a reusable prepared normalized-expression object, optionally aggregates samples, and displays genes in ordered program slices. | ComplexHeatmap object, displayed and pre-scaled matrices, log2 CPM, gene mapping, missing genes, aligned metadata, row split, colour function, DGEList, and normalization settings. |
 | Differential-expression heatmap | `plot_de_heatmap()` | Selects directional DE genes and displays normalized sample-level expression with optional visualization-only batch correction and marked-gene labels. | ComplexHeatmap object, displayed matrix, corrected expression, selected DE rows, ordered metadata, row split, labels, and colour function. |
 | Differential-expression visualization | `plot_signed_manhattan()` | Displays signed adjusted-p-value significance for every tested gene across comparisons and sorting groups. | Plot, complete plotting data, selected labels, per-panel summary, colours, and cutoff metadata. |
@@ -1031,6 +1033,43 @@ named colour mapping. It does not modify the input project or apply QC
 exclusion thresholds. Required packages are ggplot2, patchwork, and scales;
 PDF output uses Cairo and other figure formats are saved at 300 dpi.
 
+### `VlnPlot_fc(...)`
+
+Draws Seurat-style violins with one observation per sample. Pass the
+featureCounts project directly and select genes by count row ID or an
+unambiguous `gene_name`. The default is `log2(CPM + 1)`, with effective
+library sizes estimated from all genes using edgeR TMM normalization.
+Set `expression = "CPM"` or `expression = "counts"` for other scales.
+
+```r
+VlnPlot_fc(
+    object = dat,
+    features = c("Cd74", "H2-Ab1"),
+    group.by = "Sorting",
+    pt.size = 1.5
+)
+```
+
+Use `split.by` for a second metadata field, `group.order` for a fixed group
+order, or `combine = FALSE` to return the individual plots. Requires Seurat
+and SeuratObject with layer support. CPM and logCPM also require edgeR.
+
+### `plot_edgeR_MA(...)`
+
+Pass an `edgeR_pairwise()` result or a data frame with `logCPM`, `logFC`,
+and `FDR`. Positive logFC is interpreted as higher expression in the
+comparison group (`group2`). The default classification requires FDR below
+0.05, absolute logFC of at least 0.5, and logCPM of at least 1.
+
+```r
+plot_edgeR_MA(edger_result, label_top = 5, label_genes = "Cd74")
+```
+
+Set `logcpm_cutoff = NULL` to omit the expression threshold and
+`label_top = 0` to disable automatic labels. For a standalone data frame,
+provide `group1` and `group2` to identify the contrast in the legend.
+Requires ggplot2 and, when labels are requested, ggrepel.
+
 ### `plot_bulk_violin(...)`
 
 Displays prepared log2-CPM distributions for requested genes across sample
@@ -1414,6 +1453,7 @@ species-specific NicheNet model.
 | `BULK_PCA_MACARON_COLORS` | 15 muted pastel hexadecimal colours | Default ordered groups in `plot_bulk_pca()` and other bulk/pseudobulk visualizations. |
 | `BULK_QC_MACARON_COLORS` | 12 muted colours beginning with neutral grey | Default ordered groups in `plot_bulk_qc()`, especially when the first group is a reference or control. |
 | `BULK_VIOLIN_MACARON_COLORS` | 12 muted pastel hexadecimal colours | Default ordered groups in `plot_bulk_violin()`. |
+| `EDGER_MA_COLORS` | Up `#D87A91`, Down `#69A9A4`, NS `#D5D8DB` | Significance colours in `plot_edgeR_MA()`. |
 | `DE_HEATMAP_COLORS` | Blue, white, and muted red | Default symmetric low-midpoint-high scale in `plot_de_heatmap()`. |
 | `GENE_SET_HEATMAP_COLORS` | Five light-to-dark purple colours | Default expression scale in `plot_gene_set_heatmap()`. |
 | `SIGNED_MANHATTAN_MACARON_COLORS` | 12 muted comparison colours | Default comparison labels in `plot_signed_manhattan()`. |
