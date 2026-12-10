@@ -12039,6 +12039,359 @@ run_nichenet_gobp <- function(
 }
 
 
+#' Run mouse CellChat from normalized expression and cell metadata
+#'
+#' @param expr Non-negative, normalized gene-by-cell matrix with unique mouse
+#'   gene symbols as row names and unique cell IDs as column names. Sparse
+#'   matrices are supported. Use the unscaled RNA expression.
+#' @param meta Data frame with cell-ID row names and a non-missing `CellType`
+#'   column. Its rows can select a subset of expression columns.
+#' @param folder Run output directory. Use a fresh directory for each run.
+#' @param run_name Filename stem for the saved CellChat object.
+#' @param min_cells Positive integer cutoff. Eligible groups must have strictly
+#'   more cells than this value. Also passed to CellChat gene and network filters.
+#' @param keep_celltypes Optional character vector of cell types to retain.
+#'   Required sender types are included in this selection automatically.
+#' @param required_senders Sender labels to check after cell-count filtering.
+#'   Use `character(0)` to disable sender checks.
+#' @param require_all_senders Whether all required senders must be eligible.
+#'   If false, at least one must qualify when a sender list is supplied.
+#' @param variable_both Whether both ligand and receptor must pass CellChat's
+#'   overexpression screen.
+#' @param type CellChat group-expression summary method, default `"triMean"`.
+#' @param population_size Whether to weight by the abundance of cell groups.
+#' @param n_boot Positive integer number of CellChat permutations.
+#' @param seed RNG seed passed to CellChat communication probability estimation.
+#' @param alpha Significance threshold in (0, 1) for pathway and network summaries.
+#' @return A fitted CellChat object, also saved as `<run_name>_cellchat.rds`.
+#'   Returns `NULL` and writes `skipped.txt` when there are too few eligible
+#'   populations or the sender requirement fails.
+#' @details Writes `group_sizes.csv` with the counts and inclusion status of
+#'   populations after optional cell-type selection. Requires CellChat with
+#'   support for the gene-screening `min.cells` and `variable.both` arguments.
+#'   Communication scores are exploratory and should be interpreted with
+#'   biological-replicate information.
+#' @export
+run_cellchat_matrix <- function(
+    expr,
+    meta,
+    folder,
+    run_name,
+
+    # Cell filtering
+    min_cells = 10L,
+    keep_celltypes = NULL,
+
+    # Required sender populations
+    required_senders = c("sATM/cATM", "pATM"),
+    require_all_senders = TRUE,
+
+    # Ligand-receptor screening
+    variable_both = FALSE,
+
+    # Communication probability
+    type = "triMean",
+    population_size = FALSE,
+    n_boot = 100L,
+    seed = 1234L,
+
+    # Significance
+    alpha = 0.05
+) {
+
+    if (!requireNamespace("CellChat", quietly = TRUE)) {
+        stop("Package 'CellChat' is required.")
+    }
+    if (!is.character(run_name) || length(run_name) != 1L ||
+        is.na(run_name) || !grepl("^[A-Za-z0-9_-][A-Za-z0-9_.-]*$", run_name)) {
+        stop("run_name must be a filename stem using letters, digits, _, - or .")
+    }
+    if (!is.character(folder) || length(folder) != 1L ||
+        is.na(folder) || !nzchar(folder)) {
+        stop("folder must be a non-empty path.")
+    }
+    if (!is.data.frame(meta) || !length(dim(expr)) || length(dim(expr)) != 2L) {
+        stop("Provide a two-dimensional expression matrix and metadata data frame.")
+    }
+    if (!is.numeric(n_boot) || length(n_boot) != 1L || !is.finite(n_boot) ||
+        n_boot < 1 || n_boot != floor(n_boot)) {
+        stop("n_boot must be a positive integer.")
+    }
+
+    # Validate input
+    if (is.null(rownames(expr)) || is.null(colnames(expr))) {
+        stop(run_name, ": expr must have gene and cell names.")
+    }
+
+    if (is.null(rownames(meta))) {
+        stop(run_name, ": meta must have cell IDs as rownames.")
+    }
+
+    if (anyDuplicated(rownames(meta))) {
+        stop(run_name, ": duplicated cell IDs in metadata.")
+    }
+
+    if (anyDuplicated(colnames(expr))) {
+        stop(run_name, ": duplicated cell IDs in expression matrix.")
+    }
+
+    if (anyDuplicated(rownames(expr))) {
+        stop(run_name, ": duplicated gene names in expression matrix.")
+    }
+
+    if (!"CellType" %in% colnames(meta)) {
+        stop(run_name, ": CellType missing from metadata.")
+    }
+
+    if (!all(rownames(meta) %in% colnames(expr))) {
+        stop(run_name, ": some metadata cells are absent from expr.")
+    }
+
+    if (anyNA(meta$CellType) || any(!nzchar(trimws(as.character(meta$CellType))))) {
+        stop(run_name, ": missing CellType annotations.")
+    }
+
+    if (!is.numeric(alpha) || length(alpha) != 1L ||
+        !is.finite(alpha) ||
+        alpha <= 0 || alpha >= 1) {
+        stop("alpha must be between 0 and 1.")
+    }
+
+    if (!is.numeric(min_cells) || length(min_cells) != 1L ||
+        !is.finite(min_cells) ||
+        min_cells < 1 || min_cells != floor(min_cells)) {
+        stop("min_cells must be a positive integer.")
+    }
+
+    meta$CellType <- as.character(meta$CellType)
+
+    # Optional cell-type selection
+    # Useful for focused analyses:
+    # sender populations + selected receiver populations
+
+    if (!is.null(keep_celltypes)) {
+
+        keep_celltypes <- unique(
+            c(required_senders, keep_celltypes)
+        )
+
+        meta <- meta[
+            meta$CellType %in% keep_celltypes,
+            ,
+            drop = FALSE
+        ]
+    }
+
+    # Cell number QC
+    counts <- table(meta$CellType)
+
+    group_sizes <- data.frame(
+        CellType = names(counts),
+        n_cells = as.integer(counts),
+        included = as.integer(counts) > min_cells
+    )
+
+    # Keep reports and models from different runs in separate directories.
+    if (!dir.exists(folder) && !dir.create(folder, recursive = TRUE)) {
+        stop("Could not create run folder: ", folder)
+    }
+    output_files <- file.path(
+        folder, c("group_sizes.csv", "skipped.txt", paste0(run_name, "_cellchat.rds"))
+    )
+    if (any(file.exists(output_files))) {
+        stop("Run outputs already exist. Use a fresh run folder.")
+    }
+
+    utils::write.csv(
+        group_sizes,
+        file.path(folder, "group_sizes.csv"),
+        row.names = FALSE
+    )
+
+    # CellChat filterCommunication removes groups with
+    # n_cells <= min.cells.
+    # Therefore, use strictly greater than min_cells here.
+
+    eligible <- group_sizes$CellType[
+        group_sizes$included
+    ]
+
+    # Check required sender populations
+    sender_present <- intersect(
+        required_senders,
+        eligible
+    )
+
+    valid_senders <- if (length(required_senders) == 0L) {
+
+        TRUE
+
+    } else if (require_all_senders) {
+
+        all(required_senders %in% eligible)
+
+    } else {
+
+        length(sender_present) > 0L
+    }
+
+    if (!valid_senders || length(eligible) < 2L) {
+
+        reason <- paste0(
+            "Insufficient eligible populations. ",
+            "Required senders: ",
+            paste(required_senders, collapse = ", "),
+            "; present: ",
+            paste(sender_present, collapse = ", "),
+            "; eligible groups: ",
+            length(eligible),
+            "; min_cells = ",
+            min_cells
+        )
+
+        writeLines(
+            reason,
+            file.path(folder, "skipped.txt")
+        )
+
+        message(run_name, ": ", reason)
+
+        return(NULL)
+    }
+
+    # Subset metadata and expression
+    meta <- meta[
+        meta$CellType %in% eligible,
+        ,
+        drop = FALSE
+    ]
+
+    meta$CellType <- droplevels(
+        factor(meta$CellType)
+    )
+
+    data_input <- expr[
+        ,
+        rownames(meta),
+        drop = FALSE
+    ]
+
+    stopifnot(
+        identical(
+            colnames(data_input),
+            rownames(meta)
+        )
+    )
+
+    # Check expression values
+    if (inherits(data_input, "sparseMatrix") && "x" %in% methods::slotNames(data_input)) {
+        values <- data_input@x
+    } else {
+        values <- as.numeric(data_input)
+    }
+
+    if (any(!is.finite(values))) {
+        stop(run_name, ": non-finite expression values.")
+    }
+
+    if (any(values < 0)) {
+        stop(
+            run_name,
+            ": negative expression detected. ",
+            "Use non-regressed normalized expression."
+        )
+    }
+
+    # Create CellChat object
+    cc <- CellChat::createCellChat(
+        object = data_input,
+        meta = meta,
+        group.by = "CellType"
+    )
+
+    # Mouse database
+    cc@DB <- CellChat::CellChatDB.mouse
+
+    # Subset signaling genes
+    cc <- CellChat::subsetData(cc)
+
+    if (nrow(cc@data.signaling) == 0L) {
+
+        stop(
+            run_name,
+            ": no signaling genes matched CellChatDB.mouse."
+        )
+    }
+
+    # Identify overexpressed signaling genes
+    cc <- CellChat::identifyOverExpressedGenes(
+        cc,
+        min.cells = min_cells
+    )
+
+    # Identify overexpressed ligand-receptor pairs
+    cc <- CellChat::identifyOverExpressedInteractions(
+        cc,
+        variable.both = variable_both
+    )
+
+    if (is.null(cc@LR$LRsig) ||
+        nrow(cc@LR$LRsig) == 0L) {
+
+        stop(
+            run_name,
+            ": no ligand-receptor pairs identified."
+        )
+    }
+
+    # Compute communication probability
+    cc <- CellChat::computeCommunProb(
+        cc,
+        type = type,
+        raw.use = TRUE,
+        population.size = population_size,
+        nboot = n_boot,
+        seed.use = seed
+    )
+
+    # Filter communication
+    cc <- CellChat::filterCommunication(
+        cc,
+        min.cells = min_cells
+    )
+
+    # Pathway-level communication
+    cc <- CellChat::computeCommunProbPathway(
+        cc,
+        thresh = alpha
+    )
+
+    # Aggregate communication network
+    cc <- CellChat::aggregateNet(
+        cc,
+        thresh = alpha
+    )
+
+    # Save CellChat object
+    saveRDS(
+        cc,
+        file.path(
+            folder,
+            paste0(run_name, "_cellchat.rds")
+        )
+    )
+
+    message(
+        run_name,
+        ": completed successfully. ",
+        length(levels(cc@idents)),
+        " cell populations."
+    )
+
+    return(cc)
+}
+
+
 #' Run a condition-specific CellChat analysis from a Seurat object
 #'
 #' @param seurat_object A Seurat object containing an RNA assay.

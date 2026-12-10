@@ -4,6 +4,13 @@ This file records changes to the reusable in-house single-cell RNA-seq
 preprocessing pipelines. All project files are maintained under
 `D:/Xiaonan/CODEX_projects/Inhouse_scripts/Inhouse_scripts`.
 
+## 2026-12-10
+
+- Added `run_cellchat_matrix()` with cell-count and sender eligibility checks,
+  run reports, and RDS export. The existing Seurat entry point remains available.
+- Added workflow diagrams and stage-by-stage instructions for Python scRNA-seq,
+  R bulk/pseudobulk, and R scRNA-seq to README.md and README.txt.
+
 ## 2026-11-27
 
 - Added `VlnPlot_fc()` for sample-level Seurat-style featureCounts violins

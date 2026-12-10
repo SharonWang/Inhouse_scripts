@@ -1,0 +1,80 @@
+In-house RNA-seq workflow guide
+
+The full function reference and examples are in README.md.
+Python entry point: Python/scRNAseq_preprocessing.py
+R entry point: R/scRNAseq_preprocessing.R
+
+Workflow guide
+
+Python scRNA-seq workflow
+
+10X files → import and align metadata → cell calling and per-sample QC
+  → normalize, select features, and build embedding → cluster and annotate
+    ├─ signature scores, expression summaries, or exploratory markers
+    └─ UMAP, composition, expression, and donor-level plots
+
+Data arrangement and preprocessing
+
+1. Convert legacy feature files with convert_genes_to_features() if needed. Import each sample with read_one_gsm(), preserve raw counts, and attach unique cell IDs and sample, donor, and batch metadata before combining samples.
+2. Use ordmag_filter() when starting from uncalled raw barcodes. Inspect counts, detected genes, and mitochondrial fraction per capture. Choose filters from the observed distributions and record thresholds and retained counts. Run doublet detection (scDblFinder by capture) and assess ambient RNA using external tools when supported by the input.
+
+Analysis
+
+1. In Scanpy, normalize and log-transform the analysis matrix, keep counts separately, and build PCA, neighbours, clusters, and annotations. Use quick_umap() to fit a reference embedding and quick_umap_proj() to project query cells using the same PCA basis.
+2. Match markers with match_genes_to_adata(), score two signatures with score_and_assign_two_signatures(), or summarize expression and detection with cluster_expression_summary().
+3. Use wilcoxon_am1_vs_am2() for exploratory cell-level ranking. For get_scanpy_de_table(), first run Scanpy with an explicit comparator as shown in its example. Use biological replicates for condition-level inference.
+
+Plotting
+
+Use plot_anndata_group_umap() for embeddings, plot_adata_stacked_bar() for composition, and plot_seurat_violins() for exploratory cell-level expression. Use plot_gene_expression_by_age() for donor means or plot_at2_age_cell_style() for sample-level AT2 abundance. trim_axs() removes unused subplot axes.
+
+R bulk RNA-seq workflow
+
+featureCounts + sample metadata → alignment and sample QC → define contrast
+  ├─ raw counts → edgeR or limma-voom → DE tables → MA plot and DE heatmap
+  └─ normalized expression → expression plots, TF activity, or bulk NicheNet
+
+Data arrangement and preprocessing
+
+1. Run read_featurecounts_project() then check_featurecounts_project(). Check gene and sample alignment, assignment rates, library sizes, replicate labels, and batch metadata.
+2. Review sample QC with plot_bulk_qc() and plot_bulk_pca() before settling exclusions. Use subset_featurecounts_project() for the selected samples and prepare_bulk_expression() when downstream functions require normalized expression.
+
+Analysis
+
+1. Pass the count project to edgeR_pairwise() or limma_voom_pairwise() with a reference group, comparison group, and study-specific covariates. Use edgeR_condition_response() for supported condition-response designs. collect_edgeR_pairwise() combines named edgeR comparisons.
+2. Choose optional branches based on the question. Use prepare_bulk_gene_de() and run_bulk_gene_enrichment() for gene sets, infer_bulk_tf_activity() followed by limma_tf_pairwise() for TF activity, or prepare_bulk_signaling_expression() followed by run_bulk_nichenet() for bulk signaling.
+
+Plotting
+
+Review contrasts with plot_edgeR_MA(), plot_de_heatmap(), or plot_signed_manhattan(). Use VlnPlot_fc() directly on a count project and plot_bulk_violin() or plot_gene_set_heatmap() on prepared expression. Use plot_bulk_tf_heatmap() for TF activity and plot_bulk_nichenet_activity() for ligand activity. For ligand–receptor evidence, use prepare_bulk_nichenet_lr_plot_data() before its dot plot or connectivity plot.
+
+R scRNA-seq workflow
+
+Counts + sample metadata → per-capture QC → normalized and annotated cells
+  ├─ scoring and marker summaries → expression plots
+  ├─ Monocle graph and root → pseudotime models → paths and heatmaps
+  ├─ CellChat → interaction and pathway networks → network plots
+  ├─ NicheNet prior + receiver targets → candidate links → circos and GO heatmap
+  └─ SCENIC (external) → regulons and activity scores → regulon plots
+
+Data arrangement and preprocessing
+
+1. In Seurat or equivalent tools, preserve raw counts and attach unique cell IDs and sample, donor, batch, and condition labels. Inspect counts, detected genes, and mitochondrial fraction by capture. Record the chosen thresholds, run scDblFinder by capture, and assess ambient RNA when supported.
+2. Normalize, build the embedding, cluster, and annotate in the analysis package. For matrix CellChat, use non-negative, unscaled normalized expression (genes × cells), metadata row names matching cell IDs, and a CellType column. For Monocle, prepare a CDS with a learned UMAP principal graph and a biologically justified root.
+
+Analysis
+
+- Scoring and expression. Use Seurat for signature scoring or use the Python scoring helper on AnnData. Use calculate_expression_summary() with aligned counts and normalized expression for population detection and mean expression.
+- Monocle. Order cells with the chosen root in Monocle, select paths with get_two_monocle_paths(), and use check_path() after path cell selection to review coverage. Use split_path_by_genotype() for optional genotype subsets and run_monocle_Q1() for path-level pseudotime models.
+- CellChat. Run run_cellchat() for a selected Seurat condition or run_cellchat_matrix() on a prepared matrix and metadata. Review eligible groups and use matching settings when comparing runs. Treat network scores as exploratory and account for biological replication separately.
+- NicheNet. Obtain expressed ligands and receptors, receiver target genes, and the organism-matched ligand–target prior. Use build_lrt_from_custom_lr() for prioritized links and run_nichenet_gobp() for GO biological-process enrichment with a study-appropriate background.
+- SCENIC. Run SCENIC externally with organism-matched resources. Infer candidate regulatory networks, prune by motif evidence, and score regulon activity in individual cells.
+
+Plotting
+
+Use Seurat for expression and annotation plots. Use plot_two_monocle_paths() or plot_two_monocle_paths_pseudotime() for trajectories and make_Q1_pseudotime_heatmap() for fitted expression. Use CellChat's network plotting functions on the returned object. Use plot_lr_chord() with a prepared ligand–receptor table, plot_lrt_circos() with prioritized links, and plot_nichenet_gobp_heatmap() for enrichment results. Plot SCENIC regulon activity with external tools.
+
+Matrix CellChat run outputs
+Use a fresh folder per run. group_sizes.csv records eligible populations.
+A skipped run writes skipped.txt and returns NULL. A completed run returns
+a CellChat object and saves <run_name>_cellchat.rds.
