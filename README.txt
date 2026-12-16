@@ -6,6 +6,13 @@ R entry point: R/scRNAseq_preprocessing.R
 
 Workflow guide
 
+Single-cell pairwise limma
+
+run_scrna_limma_pairwise() uses matched studies by default.
+Set matched_studies_only = FALSE to retain eligible single-condition
+studies. Study adjustment across multiple studies still requires at least
+one matched study. Inspect study_table and summary after fitting.
+
 Limma MA plots
 
 Use plot_limma_MA() with a limma topTable or a result from

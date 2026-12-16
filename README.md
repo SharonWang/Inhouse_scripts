@@ -822,10 +822,14 @@ dimnames(data_mat) <- dimnames(counts_mat) <- list(genes, cells)
 #### Run the contrast
 
 Supply aligned gene-by-cell raw counts, natural-log1p normalized expression,
-and cell metadata. The helper keeps studies with adequate cells in both
-conditions. With a verified biological replicate column, it sums raw counts
-per replicate and requires at least two qualifying replicates per group per
-retained study before calling limma-voom.
+and cell metadata. The default `matched_studies_only = TRUE` keeps studies
+with adequate cells in both conditions. Set it to `FALSE` to also retain
+eligible single-condition studies. With `adjust_study = TRUE`, the adjusted
+comparison across multiple studies requires at least one matched study.
+Without adjustment, unmatched studies may confound the comparison.
+With a verified biological replicate column, the helper sums raw counts
+per replicate and requires at least two qualifying replicates per retained
+study-condition before calling limma-voom.
 
 ```r
 de <- run_scrna_limma_pairwise(
@@ -838,10 +842,14 @@ de <- run_scrna_limma_pairwise(
     replicate_col = "Donor"
 )
 head(de$results)
+de$study_table
+de$summary
 ```
 
 Positive logFC indicates higher expression in `group2`. Detection and mean
-expression cutoffs contribute to direction labels after testing.
+expression cutoffs contribute to direction labels after testing. The
+results include per-gene pass flags, and the returned list records the
+thresholds and original and retained study-by-condition cell counts.
 `replicate_col = NULL` runs exploratory cell-level limma. That branch
 densifies the selected expression matrix and treats cells as observations.
 

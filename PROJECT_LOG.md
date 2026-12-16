@@ -4,6 +4,13 @@ This file records changes to the reusable in-house single-cell RNA-seq
 preprocessing pipelines. All project files are maintained under
 `D:/Xiaonan/CODEX_projects/Inhouse_scripts/Inhouse_scripts`.
 
+## Pairwise single-cell limma study selection
+
+- Updated `run_scrna_limma_pairwise()` with optional unmatched-study
+  inclusion, estimability checks, study composition diagnostics and
+  per-gene threshold flags. Matched-only selection remains the default.
+- Documented the updated analysis in both READMEs.
+
 ## Grouped DE heatmap replacement
 
 - Replaced `plot_de_heatmap()` with the supplied `plot_DE_heatmap()`.
