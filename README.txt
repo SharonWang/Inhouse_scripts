@@ -65,6 +65,7 @@ Data arrangement and preprocessing
 Analysis
 
 - Scoring and expression. Use Seurat for signature scoring or use the Python scoring helper on AnnData. Use calculate_expression_summary() with aligned counts and normalized expression for population detection and mean expression.
+- Pairwise differential expression. Use run_scrna_limma_pairwise() with aligned raw counts, natural-log1p expression and cell metadata. Supply an independent biological replicate column for pseudobulk limma-voom. Without it, the cell-level fit is exploratory.
 - Monocle. Order cells with the chosen root in Monocle, select paths with get_two_monocle_paths(), and use check_path() after path cell selection to review coverage. Use split_path_by_genotype() for optional genotype subsets and run_monocle_Q1() for path-level pseudotime models.
 - CellChat. Run run_cellchat() for a selected Seurat condition or run_cellchat_matrix() on a prepared matrix and metadata. Review eligible groups and use matching settings when comparing runs. Treat network scores as exploratory and account for biological replication separately.
 - NicheNet. Obtain expressed ligands and receptors, receiver target genes, and the organism-matched ligand–target prior. Use build_lrt_from_custom_lr() for prioritized links and run_nichenet_gobp() for GO biological-process enrichment with a study-appropriate background.

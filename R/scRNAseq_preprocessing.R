@@ -3395,6 +3395,710 @@ limma_voom_pairwise <- function(
 }
 
 
+#' Compare two conditions within a single-cell population using limma
+#'
+#' @param data_mat Gene-by-cell natural-log1p normalized expression matrix.
+#'   The exploratory limma fit converts it to log2 units.
+#' @param counts_mat Raw non-negative gene-by-cell count matrix with exactly
+#'   the same dimnames as `data_mat`. Sparse matrices are supported.
+#' @param meta Cell metadata with row names matching matrix columns in order.
+#' @param celltype Cell population to retain.
+#' @param group1 Reference condition label.
+#' @param group2 Comparison condition label. Positive logFC favours this group.
+#' @param celltype_col,group_col,study_col Metadata columns identifying the
+#'   population, condition and study, respectively.
+#' @param replicate_col Metadata column identifying verified independent
+#'   biological replicates within each study. `NULL` fits exploratory
+#'   cell-level limma, which treats cells as observations.
+#' @param min_cells Minimum cells per study-condition and per pseudobulk sample.
+#' @param pct_expr_cutoff Minimum detected fraction in at least one group
+#'   for an Up label. Detection is computed from raw counts.
+#' @param expr_cutoff Minimum mean natural-log1p expression in at least one
+#'   group for an Up label.
+#' @param fdr_cutoff Maximum adjusted p-value for an Up label.
+#' @param logfc_cutoff Minimum absolute log2 fold change for an Up label.
+#' @param adjust_study Include a study fixed effect when multiple studies remain.
+#' @param robust Use robust limma empirical Bayes moderation.
+#' @param verbose Print comparison and gene-classification summaries.
+#' @return List containing the ranked `results`, per-gene `expression`
+#'   summaries, retained cell `metadata` and `studies`, `method`, group
+#'   labels, `design`, and `pseudobulk_metadata` (NULL for cell-level fits).
+#' @details Only studies retaining both groups are included. Pseudobulk sums
+#'   raw counts per study, condition and replicate, requires at least two
+#'   qualifying replicates per group in each retained study, and calls
+#'   [limma_voom_pairwise()]. Replicate IDs shared across groups within a
+#'   study are rejected. Expression cutoffs annotate results after testing.
+#'   The cell-level branch densifies the selected matrix and is exploratory.
+#' @export
+run_scrna_limma_pairwise <- function(
+    data_mat,
+    counts_mat,
+    meta,
+    celltype,
+
+    group1 = "NCD",
+    group2 = "HFD",
+    celltype_col = "CellType",
+    group_col = "Diet",
+    study_col = "Study",
+
+    # NULL: exploratory cell-level limma
+    # Verified replicate column: pseudobulk limma-voom
+    replicate_col = NULL,
+    min_cells = 20,
+    pct_expr_cutoff = 0.10,
+    expr_cutoff = 0.20,
+    fdr_cutoff = 0.10,
+    logfc_cutoff = 0.10,
+    adjust_study = TRUE,
+    robust = TRUE,
+    verbose = TRUE
+
+) {
+
+    # Validate input
+
+    for (package in c("Matrix", "limma", "dplyr", "tibble")) {
+        if (!requireNamespace(package, quietly = TRUE)) {
+            stop("Package '", package, "' is required.")
+        }
+    }
+    for (value in list(celltype, group1, group2)) {
+        if (!is.character(value) || length(value) != 1L ||
+            is.na(value) || !nzchar(value)) {
+            stop("celltype, group1, and group2 must be non-empty strings.")
+        }
+    }
+    if (group1 == group2) stop("group1 and group2 must differ.")
+    if (!is.numeric(min_cells) || length(min_cells) != 1L ||
+        !is.finite(min_cells) || min_cells < 1 || min_cells != floor(min_cells)) {
+        stop("min_cells must be a positive integer.")
+    }
+    cutoffs <- list(pct_expr_cutoff = pct_expr_cutoff, expr_cutoff = expr_cutoff,
+                    fdr_cutoff = fdr_cutoff, logfc_cutoff = logfc_cutoff)
+    for (name in names(cutoffs)) {
+        value <- cutoffs[[name]]
+        if (!is.numeric(value) || length(value) != 1L || !is.finite(value) ||
+            value < 0 || (name %in% c("pct_expr_cutoff", "fdr_cutoff") && value > 1)) {
+            stop("Invalid cutoff: ", name)
+        }
+    }
+    if (!all(vapply(list(adjust_study, robust, verbose), function(value) {
+        is.logical(value) && length(value) == 1L && !is.na(value)
+    }, logical(1)))) {
+        stop("adjust_study, robust, and verbose must be logical scalars.")
+    }
+    if (is.null(rownames(data_mat)) || is.null(colnames(data_mat)) ||
+        anyDuplicated(colnames(data_mat))) {
+        stop("Matrices must have gene IDs and unique cell IDs.")
+    }
+
+    meta <- as.data.frame(meta)
+
+    required_cols <- c(
+        celltype_col,
+        group_col,
+        study_col,
+        replicate_col
+    )
+
+    missing_cols <- setdiff(
+        required_cols,
+        colnames(meta)
+    )
+
+    if (length(missing_cols)) {
+
+        stop(
+            "Missing metadata columns: ",
+            paste(missing_cols, collapse = ", ")
+        )
+    }
+
+    stopifnot(
+        identical(
+            dimnames(data_mat),
+            dimnames(counts_mat)
+        ),
+
+        identical(
+            colnames(data_mat),
+            rownames(meta)
+        ),
+
+        !anyDuplicated(rownames(data_mat))
+    )
+
+    # Subset cell population and comparison groups
+
+    meta_i <- meta[
+
+        meta[[celltype_col]] %in% celltype &
+
+        meta[[group_col]] %in% c(group1, group2),
+
+        ,
+        drop = FALSE
+    ]
+
+    if (nrow(meta_i) == 0) {
+        stop("No cells found for: ", celltype)
+    }
+
+    meta_i$Group <- as.character(
+        meta_i[[group_col]]
+    )
+
+    meta_i$Study <- as.character(
+        meta_i[[study_col]]
+    )
+
+    meta_i <- meta_i[
+
+        !is.na(meta_i$Study) &
+        nzchar(meta_i$Study),
+
+        ,
+        drop = FALSE
+    ]
+
+    # Retain studies containing both conditions
+
+    study_tab <- table(
+        meta_i$Study,
+        factor(
+            meta_i$Group,
+            levels = c(group1, group2)
+        )
+    )
+
+    studies_use <- rownames(study_tab)[
+
+        apply(
+            study_tab >= min_cells,
+            1,
+            all
+        )
+    ]
+
+    if (!length(studies_use)) {
+
+        stop(
+            "No matched studies with sufficient cells: ",
+            celltype
+        )
+    }
+
+    meta_i <- meta_i[
+
+        meta_i$Study %in% studies_use,
+
+        ,
+        drop = FALSE
+    ]
+
+    # Prepare biological replicates, if available
+
+    if (!is.null(replicate_col)) {
+
+        meta_i$Replicate <- as.character(
+            meta_i[[replicate_col]]
+        )
+
+        meta_i <- meta_i[
+
+            !is.na(meta_i$Replicate) &
+            nzchar(meta_i$Replicate),
+
+            ,
+            drop = FALSE
+        ]
+
+        # Check whether the same replicate ID occurs
+        # in both dietary groups within a study
+        replicate_check <- meta_i |>
+
+            dplyr::distinct(
+                Study,
+                Replicate,
+                Group
+            ) |>
+
+            dplyr::count(
+                Study,
+                Replicate
+            ) |>
+
+            dplyr::filter(n > 1)
+
+        if (nrow(replicate_check)) {
+
+            print(replicate_check)
+
+            stop(
+                "Replicate identifiers occur in both groups. ",
+                "Please verify sample identities."
+            )
+        }
+
+        meta_i$PseudobulkID <- paste(
+
+            meta_i$Study,
+            meta_i$Group,
+            meta_i$Replicate,
+            sep = "__"
+        )
+
+        pb_meta <- meta_i |>
+
+            dplyr::group_by(
+                PseudobulkID,
+                Study,
+                Group,
+                Replicate
+            ) |>
+
+            dplyr::summarise(
+                N_cells = dplyr::n(),
+                .groups = "drop"
+            ) |>
+
+            dplyr::filter(
+                N_cells >= min_cells
+            ) |>
+
+            as.data.frame()
+
+        # Require biological replication in both conditions
+        pb_study_tab <- table(
+
+            pb_meta$Study,
+
+            factor(
+                pb_meta$Group,
+                levels = c(group1, group2)
+            )
+        )
+
+        studies_use <- rownames(pb_study_tab)[
+
+            apply(
+                pb_study_tab >= 2,
+                1,
+                all
+            )
+        ]
+
+        if (!length(studies_use)) {
+
+            stop(
+                "Insufficient independent biological replicates ",
+                "for pseudobulk DE: ", celltype
+            )
+        }
+
+        pb_meta <- pb_meta[
+            pb_meta$Study %in% studies_use,
+            ,
+            drop = FALSE
+        ]
+
+        rownames(pb_meta) <- pb_meta$PseudobulkID
+
+        meta_i <- meta_i[
+
+            meta_i$PseudobulkID %in%
+                pb_meta$PseudobulkID,
+
+            ,
+            drop = FALSE
+        ]
+    }
+
+    # Extract expression matrices
+
+    cells_use <- rownames(meta_i)
+
+    data_i <- data_mat[
+        ,
+        cells_use,
+        drop = FALSE
+    ]
+
+    counts_i <- counts_mat[
+        ,
+        cells_use,
+        drop = FALSE
+    ]
+
+    group1_idx <- which(
+        meta_i$Group == group1
+    )
+
+    group2_idx <- which(
+        meta_i$Group == group2
+    )
+
+    if (
+        length(group1_idx) < min_cells ||
+        length(group2_idx) < min_cells
+    ) {
+        stop("Insufficient cells in one or both groups.")
+    }
+
+    # Calculate expression summaries
+
+    expression_summary <- data.frame(
+        Gene = rownames(data_i),
+
+        Mean_group1 = as.numeric(
+            Matrix::rowMeans(
+                data_i[, group1_idx, drop = FALSE]
+            )
+        ),
+
+        Mean_group2 = as.numeric(
+            Matrix::rowMeans(
+                data_i[, group2_idx, drop = FALSE]
+            )
+        ),
+
+        Pct_group1 = as.numeric(
+            Matrix::rowMeans(
+                counts_i[, group1_idx, drop = FALSE] > 0
+            )
+        ),
+
+        Pct_group2 = as.numeric(
+            Matrix::rowMeans(
+                counts_i[, group2_idx, drop = FALSE] > 0
+            )
+        ),
+        stringsAsFactors = FALSE
+    )
+
+    expression_summary$Max_pct <- pmax(
+        expression_summary$Pct_group1,
+        expression_summary$Pct_group2
+    )
+
+    expression_summary$Max_mean <- pmax(
+        expression_summary$Mean_group1,
+        expression_summary$Mean_group2
+    )
+
+    # Display comparison information
+
+    if (verbose) {
+
+        cat("\n========================================\n")
+
+        cat("CellType:", celltype, "\n")
+
+        cat(
+            "Comparison:",
+            group2, "vs", group1, "\n"
+        )
+
+        cat(
+            "Studies:",
+            paste(studies_use, collapse = ", "),
+            "\n"
+        )
+
+        print(
+            table(
+                meta_i$Study,
+                meta_i$Group
+            )
+        )
+    }
+
+    # Exploratory cell-level limma
+
+    if (is.null(replicate_col)) {
+
+        analysis_method <- "limma_cell_level"
+
+        # Retain genes sufficiently expressed
+        # in at least one of the two conditions
+        keep_genes <- Matrix::rowSums(counts_i > 0) > 0
+
+        keep_genes[is.na(keep_genes)] <- FALSE
+
+        if (!any(keep_genes)) {
+            stop("No genes passed expression filtering.")
+        }
+
+        # ----------------------------------------------------
+        # Convert natural log1p expression to log2 units
+        #
+        # Assumes data_mat originates from Scanpy log1p()
+        # ----------------------------------------------------
+
+        expr_use <- as.matrix(
+            data_i[keep_genes, , drop = FALSE]
+        ) / log(2)
+
+        # ----------------------------------------------------
+        # Build design matrix
+        # ----------------------------------------------------
+
+        meta_i$Group <- factor(
+            meta_i$Group,
+            levels = c(group1, group2)
+        )
+
+        meta_i$Study <- factor(
+            meta_i$Study
+        )
+
+        if (
+            adjust_study &&
+            nlevels(meta_i$Study) > 1
+        ) {
+
+            design <- model.matrix(
+                ~ Group + Study,
+                data = meta_i,
+                contrasts.arg = list(Group = stats::contr.treatment(c(group1, group2)))
+            )
+
+        } else {
+
+            design <- model.matrix(
+                ~ Group,
+                data = meta_i,
+                contrasts.arg = list(Group = stats::contr.treatment(c(group1, group2)))
+            )
+        }
+
+        if (
+            qr(design)$rank < ncol(design)
+        ) {
+            stop("Design matrix is not full rank.")
+        }
+
+        # ----------------------------------------------------
+        # Fit limma
+        # ----------------------------------------------------
+
+        fit <- limma::lmFit(
+            expr_use,
+            design
+        )
+
+        fit <- limma::eBayes(
+            fit,
+            trend = TRUE,
+            robust = robust
+        )
+
+        # Second coefficient = group2 vs group1
+        de <- limma::topTable(
+            fit,
+            coef = 2,
+            number = Inf,
+            sort.by = "P"
+        )
+
+        de <- de |>
+
+            tibble::rownames_to_column("Gene")
+
+        if (verbose) {
+
+            message(
+                "Exploratory cell-level limma: ",
+                "cells are not independent biological replicates."
+            )
+        }
+
+    # Pseudobulk limma-voom
+
+    } else {
+
+        analysis_method <- "limma_voom_pseudobulk"
+
+        pb_factor <- factor(
+
+            meta_i$PseudobulkID,
+            levels = rownames(pb_meta)
+        )
+
+        aggregation_matrix <- Matrix::sparseMatrix(
+            i = seq_len(nrow(meta_i)),
+            j = as.integer(pb_factor),
+            x = 1,
+            dims = c(
+                nrow(meta_i),
+                nrow(pb_meta)
+            ),
+            dimnames = list(
+                rownames(meta_i),
+                rownames(pb_meta)
+            )
+        )
+
+        pb_counts <- counts_i %*%
+            aggregation_matrix
+
+        pb_counts <- as.matrix(pb_counts)
+
+        pb_meta <- pb_meta[
+            colnames(pb_counts),
+            ,
+            drop = FALSE
+        ]
+
+        pb_meta$Study <- factor(
+            pb_meta$Study
+        )
+
+        pb_genes <- data.frame(
+            gene_name = rownames(pb_counts),
+            row.names = rownames(pb_counts),
+            stringsAsFactors = FALSE
+        )
+
+        dat <- list(
+            counts = pb_counts,
+            metadata = pb_meta,
+            genes = pb_genes
+        )
+
+        covariates_use <- if (
+
+            adjust_study &&
+            nlevels(pb_meta$Study) > 1
+
+        ) {
+
+            "Study"
+
+        } else {
+            NULL
+        }
+
+        de_fit <- limma_voom_pairwise(
+            dat = dat,
+            group_col = "Group",
+
+            group1 = group1,
+
+            group2 = group2,
+            covariates = covariates_use,
+            robust = robust,
+            fdr_cutoff = fdr_cutoff,
+            logfc_cutoff = logfc_cutoff,
+            verbose = verbose
+        )
+
+        de <- de_fit$results |>
+
+            dplyr::mutate(
+                Gene = as.character(gene_name)
+            )
+    }
+
+    # Combine DE and expression evidence
+
+    de <- de |>
+
+        dplyr::left_join(
+            expression_summary,
+            by = "Gene"
+        ) |>
+
+        dplyr::mutate(
+            CellType = celltype,
+            Comparison = paste0(
+                group2, "_vs_", group1
+            ),
+            Method = analysis_method,
+            FDR = adj.P.Val,
+            Direction = dplyr::case_when(
+
+                !is.na(FDR) &
+
+                FDR <= fdr_cutoff & Max_pct >= pct_expr_cutoff &
+                Max_mean >= expr_cutoff & logFC > 0 &
+                logFC >= logfc_cutoff ~
+
+                    paste0("Up_", group2),
+
+                !is.na(FDR) &
+
+                FDR <= fdr_cutoff & Max_pct >= pct_expr_cutoff &
+                Max_mean >= expr_cutoff & logFC < 0 &
+                logFC <= -logfc_cutoff ~
+
+                    paste0("Up_", group1),
+
+                TRUE ~ "NS"
+            )
+        ) |>
+
+        dplyr::relocate(
+            CellType,
+            Comparison,
+            Method,
+            Gene,
+            logFC,
+            AveExpr,
+            P.Value,
+            FDR,
+            Direction
+        ) |>
+
+        dplyr::arrange(FDR, dplyr::desc(abs(logFC)))
+
+    # Summarize results
+
+    if (verbose) {
+
+        cat(
+            "\nTotal genes:",
+            nrow(data_i),
+            "\n"
+        )
+
+        cat(
+            "Tested genes:",
+            nrow(de),
+            "\n"
+        )
+
+        print(
+            table(de$Direction)
+        )
+
+    }
+
+    # Return
+
+    expression_summary$CellType <- celltype
+
+    list(
+        results = de,
+        expression = expression_summary,
+        metadata = meta_i,
+        studies = studies_use,
+        method = analysis_method,
+
+        group1 = group1,
+
+        group2 = group2,
+        pseudobulk_metadata = if (is.null(replicate_col)) NULL else pb_meta,
+        design = if (is.null(replicate_col)) {
+            design
+        } else {
+            de_fit$design
+        }
+    )
+}
+
+
 # Internal collector shared by the public edgeR collector and plotter.
 .collect_pairwise_results <- function(
     de_list,

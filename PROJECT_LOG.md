@@ -4,6 +4,14 @@ This file records changes to the reusable in-house single-cell RNA-seq
 preprocessing pipelines. All project files are maintained under
 `D:/Xiaonan/CODEX_projects/Inhouse_scripts/Inhouse_scripts`.
 
+## 2026-12-16
+
+- Added `run_scrna_limma_pairwise()` with matched-study selection,
+  exploratory cell-level limma, and replicate-level pseudobulk limma-voom.
+- Documented the inputs and outputs and added the helper to both README
+  workflows. Detection and mean-expression thresholds annotate direction
+  labels after testing.
+
 ## 2026-12-10
 
 - Added `run_cellchat_matrix()` with cell-count and sender eligibility checks,

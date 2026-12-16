@@ -97,6 +97,7 @@ Counts + sample metadata → per-capture QC → normalized and annotated cells
 | Branch | Workflow |
 |---|---|
 | Scoring and expression | Use Seurat for signature scoring or use the Python scoring helper on AnnData. Use `calculate_expression_summary()` with aligned counts and normalized expression for population detection and mean expression. |
+| Pairwise differential expression | Use `run_scrna_limma_pairwise()` to compare two conditions within one population. Supply an independent biological replicate column for pseudobulk limma-voom. |
 | Monocle | Order cells with the chosen root in Monocle, select paths with `get_two_monocle_paths()`, and use `check_path()` after path cell selection to review coverage. Use `split_path_by_genotype()` for optional genotype subsets and `run_monocle_Q1()` for path-level pseudotime models. |
 | CellChat | Run `run_cellchat()` for a selected Seurat condition or `run_cellchat_matrix()` on a prepared matrix and metadata. Review eligible groups and use matching settings when comparing runs. Treat network scores as exploratory and account for biological replication separately. |
 | NicheNet | Obtain expressed ligands and receptors, receiver target genes, and the organism-matched ligand–target prior. Use `build_lrt_from_custom_lr()` for prioritized links and `run_nichenet_gobp()` for GO biological-process enrichment with a study-appropriate background. |
@@ -630,6 +631,7 @@ and viridisLite in the functions that require them.
 | Monocle persistence | `save_monocle_compatible()` | Saves a Monocle object while preserving legacy Seurat-associated dimensional-reduction entries separately. | Invisible output-directory path. |
 | Monocle persistence | `load_monocle_compatible()` | Reloads a saved Monocle object and restores its preserved auxiliary entries. | Restored cell-data-set object. |
 | CellChat analysis | `run_cellchat()` | Runs a condition-specific CellChat workflow from a Seurat RNA assay after annotation and minimum-cell filtering. | Aggregated CellChat object. |
+| Single-cell differential expression | `run_scrna_limma_pairwise()` | Compares two conditions within a selected population using matched studies and optional replicate-level pseudobulk. | DE table, expression summaries, retained cells and studies, design, and pseudobulk metadata when applicable. |
 | CellChat analysis | `run_cellchat_matrix()` | Runs mouse CellChat from normalized expression and cell metadata with sender checks and run reports. | Saved CellChat object, or `NULL` with a skip reason. |
 | Population expression summary | `calculate_expression_summary()` | Calculates detection fraction and mean normalized expression from aligned count/expression matrices. | Gene-level summary data frame. |
 | Custom LRT construction | `build_lrt_from_custom_lr()` | Combines a custom ligand-receptor table, receiver targets, and NicheNet prior into prioritized ligand-receptor-target links. | Link, assignment, ordering, and provenance tables. |
@@ -741,6 +743,32 @@ restored_cds <- load_monocle_compatible("outputs/monocle_checkpoint")
 Saving requires a new output location and writes a sibling
 `_seurat_aux.rds` file. With `verify=TRUE`, the saved object is reloaded and
 checked before the function returns.
+
+### Single-cell pairwise differential expression
+
+Supply aligned gene-by-cell raw counts, natural-log1p normalized expression,
+and cell metadata. The helper keeps studies with adequate cells in both
+conditions. With a verified biological replicate column, it sums raw counts
+per replicate and requires at least two qualifying replicates per group per
+retained study before calling limma-voom.
+
+```r
+de <- run_scrna_limma_pairwise(
+    data_mat = log1p_expression,
+    counts_mat = raw_counts,
+    meta = cell_metadata,
+    celltype = "pATM",
+    group1 = "NCD",
+    group2 = "HFD",
+    replicate_col = "Donor"
+)
+head(de$results)
+```
+
+Positive logFC indicates higher expression in `group2`. Detection and mean
+expression cutoffs contribute to direction labels after testing.
+`replicate_col = NULL` runs exploratory cell-level limma. That branch
+densifies the selected expression matrix and treats cells as observations.
 
 ### Cell-cell communication and NicheNet utilities
 
