@@ -6,6 +6,10 @@ preprocessing pipelines. All project files are maintained under
 
 ## 2026-12-16
 
+- Added Python `export_scrna_limma_inputs()` for the aligned count,
+  normalized expression, and metadata handoff to R limma. Documented
+  export and import in the READMEs.
+
 - Added Python pseudobulk count aggregation and Matrix Market export.
 - Added the R bundle reader and grouped raw count summaries, and documented
   the Python-to-R handoff in both READMEs.

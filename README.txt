@@ -6,6 +6,14 @@ R entry point: R/scRNAseq_preprocessing.R
 
 Workflow guide
 
+AnnData-to-R limma handoff
+
+Use export_scrna_limma_inputs() to align natural-log1p expression and raw
+counts by gene and cell ID. Export the two matrices, gene IDs, cell IDs,
+and metadata to a fresh folder. Read the files into R and assign their
+original gene and cell IDs before calling run_scrna_limma_pairwise().
+See README.md for the export and import example.
+
 Python-to-R pseudobulk handoff
 
 QC-filtered cells → aggregate_pseudobulk_counts() → export_pseudobulk_counts()

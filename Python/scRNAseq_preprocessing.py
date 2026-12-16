@@ -35,6 +35,7 @@ __all__ = [
     "cluster_expression_summary",
     "convert_genes_to_features",
     "export_pseudobulk_counts",
+    "export_scrna_limma_inputs",
     "get_scanpy_de_table",
     "match_genes_to_adata",
     "ordmag_filter",
@@ -1094,6 +1095,278 @@ def export_pseudobulk_counts(
         for name, path in files.items():
             print(f"{name}: {path}")
     return files
+
+
+
+def export_scrna_limma_inputs(
+    adata: AnnData,
+    outdir: str | Path,
+    data_source: str = "raw",
+    counts_layer: str | None = "counts",
+    counts_adata: AnnData | None = None,
+    metadata_columns: Iterable[str] | None = None,
+    verbose: bool = True,
+) -> dict[str, Any]:
+    """
+    Export AnnData for run_scrna_limma_pairwise() in R.
+
+    Parameters
+    ----------
+    adata : AnnData
+        AnnData containing normalized expression and cell metadata.
+
+    outdir : str or Path
+        Destination directory, created if needed. Existing bundle files
+        are protected from overwrites.
+
+    data_source : str
+        "raw" : use adata.raw.X
+        "X"   : use adata.X
+        Other : use adata.layers[data_source]
+
+        Expression must be natural-log log1p normalized,
+        non-scaled and non-regressed.
+
+    counts_layer : str or None
+        Layer containing raw integer counts.
+        If None, use X from the count-containing AnnData.
+
+    counts_adata : AnnData or None
+        Optional independent AnnData containing full-gene
+        raw counts. If None, use adata.
+
+    metadata_columns : iterable of str or None
+        Metadata columns to export.
+        If None, export all columns from adata.obs.
+
+    verbose : bool
+        Print export summary.
+
+    Returns
+    -------
+    dict
+        Output directory, dimensions, source settings, nonzero counts,
+        metadata column names, and string paths keyed by genes, barcodes,
+        metadata, data, and counts. Both Matrix Market files have genes in
+        rows and cells in columns, in the order given by the ID files.
+    """
+
+    from scipy.io import mmwrite
+
+    if adata.isbacked or (counts_adata is not None and counts_adata.isbacked):
+        raise ValueError("Export requires in-memory AnnData objects")
+
+    # Extract normalized expression
+
+    if data_source == "raw":
+
+        if adata.raw is None:
+            raise ValueError("adata.raw is not available.")
+
+        data_mat = adata.raw.X
+        genes = pd.Index(adata.raw.var_names.astype(str))
+
+    elif data_source == "X":
+
+        data_mat = adata.X
+        genes = pd.Index(adata.var_names.astype(str))
+
+    else:
+
+        if data_source not in adata.layers:
+            raise KeyError(
+                f"Layer '{data_source}' was not found."
+            )
+
+        data_mat = adata.layers[data_source]
+        genes = pd.Index(adata.var_names.astype(str))
+
+    barcodes = pd.Index(adata.obs_names.astype(str))
+
+    if not genes.is_unique:
+        raise ValueError("Duplicated gene names detected.")
+
+    if not barcodes.is_unique:
+        raise ValueError("Duplicated cell barcodes detected.")
+
+    if len(genes) == 0 or len(barcodes) == 0:
+        raise ValueError("No genes or cells available.")
+
+    for identifiers in (genes, barcodes):
+        if any(not value.strip() or any(ch in value for ch in "\t\r\n")
+               for value in identifiers):
+            raise ValueError("Gene and cell IDs must be non-blank single TSV fields")
+
+    # Extract and align raw counts
+
+    count_obj = adata if counts_adata is None else counts_adata
+
+    if not count_obj.obs_names.is_unique:
+        raise ValueError("Duplicated barcodes in count object.")
+
+    if not count_obj.var_names.is_unique:
+        raise ValueError("Duplicated genes in count object.")
+
+    missing_cells = barcodes.difference(count_obj.obs_names)
+    missing_genes = genes.difference(count_obj.var_names)
+
+    if len(missing_cells) > 0:
+        raise ValueError(
+            f"{len(missing_cells):,} cells missing from counts. "
+            f"Examples: {missing_cells[:5].tolist()}"
+        )
+
+    if len(missing_genes) > 0:
+        raise ValueError(
+            f"{len(missing_genes):,} genes missing from counts. "
+            f"Examples: {missing_genes[:5].tolist()}\n"
+            "Please provide full-gene counts_adata, "
+            "or select data_source='X' to export current genes only."
+        )
+
+    # Enforce identical cell and gene order
+    count_obj = count_obj[barcodes, genes]
+
+    if counts_layer is None:
+
+        counts_mat = count_obj.X
+
+    else:
+
+        if counts_layer not in count_obj.layers:
+            raise KeyError(
+                f"Counts layer '{counts_layer}' was not found."
+            )
+
+        counts_mat = count_obj.layers[counts_layer]
+
+    # Validate stored values before coalescing sparse duplicates.
+    expected_shape = (len(barcodes), len(genes))
+    if data_mat is None or data_mat.shape != expected_shape:
+        raise ValueError("Normalized expression dimensions do not match the IDs")
+    if counts_mat is None or counts_mat.shape != expected_shape:
+        raise ValueError("Raw count dimensions do not match the IDs")
+    source = data_mat.tocoo() if sparse.issparse(data_mat) else np.asarray(data_mat)
+    values = source.data if sparse.issparse(source) else source
+    if values.dtype.kind not in "iuf" or not np.isfinite(values).all() or np.any(values < 0):
+        raise ValueError("Use finite non-negative unscaled log1p normalized expression")
+
+    data_mat = sparse.csr_matrix(source, dtype=np.float64, copy=True)
+    data_mat.sum_duplicates()
+    if not np.isfinite(data_mat.data).all():
+        raise ValueError("Coalesced normalized expression contains non-finite values")
+    counts_mat = _pseudobulk_integer_counts(counts_mat)
+    data_mat.eliminate_zeros()
+    counts_mat.eliminate_zeros()
+
+    # Prepare cell metadata
+
+    if not adata.obs.columns.is_unique:
+        raise ValueError("adata.obs column names must be unique")
+    if metadata_columns is None:
+
+        metadata = adata.obs.copy()
+
+    else:
+        metadata_columns = (
+            [metadata_columns] if isinstance(metadata_columns, str)
+            else list(metadata_columns)
+        )
+        if len(metadata_columns) != len(set(metadata_columns)):
+            raise ValueError("metadata_columns must not contain duplicates")
+
+        missing_columns = [
+            col for col in metadata_columns
+            if col not in adata.obs.columns
+        ]
+
+        if missing_columns:
+            raise KeyError(
+                f"Missing metadata columns: {missing_columns}"
+            )
+
+        metadata = adata.obs[metadata_columns].copy()
+
+    metadata = metadata.loc[barcodes].copy()
+
+    # CellID must be identical to barcodes.tsv
+    if "CellID" in metadata.columns:
+        metadata = metadata.drop(columns="CellID")
+
+    metadata.insert(
+        0,
+        "CellID",
+        barcodes.to_numpy()
+    )
+
+    # Create output directory
+
+    outdir = Path(outdir)
+    files = {
+        "genes": outdir / "genes.tsv",
+        "barcodes": outdir / "barcodes.tsv",
+        "metadata": outdir / "metadata.tsv",
+        "data": outdir / "data.mtx",
+        "counts": outdir / "counts.mtx"
+    }
+
+    for path in files.values():
+        if path.exists():
+            raise FileExistsError(f"Bundle output already exists: {path}")
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    # Write one literal ID per line for R's readLines().
+    files["genes"].write_text("\n".join(genes) + "\n", encoding="utf-8")
+    files["barcodes"].write_text("\n".join(barcodes) + "\n", encoding="utf-8")
+
+    metadata.to_csv(
+        files["metadata"],
+        sep="\t",
+        index=False,
+        header=True,
+        na_rep="NA"
+    )
+
+    # Export matrices as genes x cells
+
+    mmwrite(
+        str(files["data"]),
+        data_mat.T.tocoo(),
+        field="real",
+        symmetry="general"
+    )
+
+    mmwrite(
+        str(files["counts"]),
+        counts_mat.T.tocoo(),
+        field="integer",
+        symmetry="general"
+    )
+
+    # Export summary
+
+    summary = {
+        "outdir": str(outdir),
+        "n_genes": len(genes),
+        "n_cells": len(barcodes),
+        "matrix_shape": (len(genes), len(barcodes)),
+        "data_source": data_source,
+        "counts_layer": counts_layer,
+        "data_nnz": data_mat.nnz,
+        "counts_nnz": counts_mat.nnz,
+        "metadata_columns": metadata.columns.tolist(),
+        "files": {
+            key: str(value)
+            for key, value in files.items()
+        }
+    }
+
+    if verbose:
+        print(f"Exported {len(genes):,} genes and {len(barcodes):,} cells to {outdir}")
+        for name, path in files.items():
+            print(f"{name}: {path}")
+
+    return summary
 
 
 

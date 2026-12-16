@@ -276,6 +276,9 @@ group. Use `save="pseudobulk.h5ad"` to save the result in Python.
 `counts.mtx`, ordered sample `metadata.tsv`, ordered feature `genes.tsv`,
 and optional `Pseudobulk_QC.csv`. Use a fresh output folder.
 
+For cell-level expression and counts exported together for R limma, see
+the [AnnData-to-R limma handoff](#anndata-to-r-limma-handoff).
+
 ### Gene matching
 
 #### `match_genes_to_adata(gene_list, adata)`
@@ -781,6 +784,41 @@ Saving requires a new output location and writes a sibling
 checked before the function returns.
 
 ### Single-cell pairwise differential expression
+
+#### AnnData-to-R limma handoff
+
+`export_scrna_limma_inputs()` aligns raw counts to the selected normalized
+expression by cell and gene ID, then writes two gene-by-cell Matrix Market
+matrices, `genes.tsv`, `barcodes.tsv`, and `metadata.tsv`. Supply unscaled
+natural-log1p normalized expression. If `adata.raw` contains more genes
+than the current object, supply the full-gene counts object as
+`counts_adata`. The exporter returns the file paths and matrix dimensions.
+Use a fresh folder distinct from a pseudobulk export.
+
+```python
+from Python.scRNAseq_preprocessing import export_scrna_limma_inputs
+
+export_scrna_limma_inputs(
+    adata, "outputs/scrna_limma",
+    data_source="X", counts_layer="counts",
+    metadata_columns=["CellType", "Diet", "Study", "Donor"],
+)
+```
+
+```r
+indir <- "outputs/scrna_limma"
+genes <- readLines(file.path(indir, "genes.tsv"), encoding = "UTF-8")
+cells <- readLines(file.path(indir, "barcodes.tsv"), encoding = "UTF-8")
+meta <- read.delim(file.path(indir, "metadata.tsv"), row.names = "CellID",
+                   check.names = FALSE, colClasses = "character",
+                   fileEncoding = "UTF-8", comment.char = "", quote = "\"")
+data_mat <- Matrix::readMM(file.path(indir, "data.mtx"))
+counts_mat <- Matrix::readMM(file.path(indir, "counts.mtx"))
+stopifnot(identical(rownames(meta), cells))
+dimnames(data_mat) <- dimnames(counts_mat) <- list(genes, cells)
+```
+
+#### Run the contrast
 
 Supply aligned gene-by-cell raw counts, natural-log1p normalized expression,
 and cell metadata. The helper keeps studies with adequate cells in both
