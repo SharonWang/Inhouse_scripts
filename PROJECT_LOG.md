@@ -4,6 +4,13 @@ This file records changes to the reusable in-house single-cell RNA-seq
 preprocessing pipelines. All project files are maintained under
 `D:/Xiaonan/CODEX_projects/Inhouse_scripts/Inhouse_scripts`.
 
+## Grouped DE heatmap replacement
+
+- Replaced `plot_de_heatmap()` with the supplied `plot_DE_heatmap()`.
+  Added Seurat and matrix/metadata input paths, documented their averaging
+  defaults, and saved the supplied BuPu palette for reuse.
+- Updated both READMEs with input examples and migration notes.
+
 ## 2026-12-16
 
 - Added R `plot_limma_MA()` for single-cell and bulk limma results, with

@@ -74,7 +74,7 @@ featureCounts + sample metadata → alignment and sample QC → define contrast
 
 #### Plotting
 
-Review contrasts with `plot_edgeR_MA()`, `plot_de_heatmap()`, or `plot_signed_manhattan()`. Use `VlnPlot_fc()` directly on a count project and `plot_bulk_violin()` or `plot_gene_set_heatmap()` on prepared expression. Use `plot_bulk_tf_heatmap()` for TF activity and `plot_bulk_nichenet_activity()` for ligand activity. For ligand–receptor evidence, use `prepare_bulk_nichenet_lr_plot_data()` before its dot plot or connectivity plot.
+Review contrasts with `plot_edgeR_MA()`, `plot_DE_heatmap()`, or `plot_signed_manhattan()`. Use `VlnPlot_fc()` directly on a count project and `plot_bulk_violin()` or `plot_gene_set_heatmap()` on prepared expression. Use `plot_bulk_tf_heatmap()` for TF activity and `plot_bulk_nichenet_activity()` for ligand activity. For ligand–receptor evidence, use `prepare_bulk_nichenet_lr_plot_data()` before its dot plot or connectivity plot.
 
 ### R scRNA-seq workflow
 
@@ -693,7 +693,7 @@ and viridisLite in the functions that require them.
 | Differential-expression visualization | `plot_edgeR_MA()` | Plots average logCPM against logFC, with threshold-based colours and optional gene labels. | ggplot object. |
 | Differential-expression visualization | `plot_limma_MA()` | Plots limma average expression against logFC, with configurable significance, expression, and gene-label criteria. | ggplot object with summary, plotting data, labels, and thresholds. |
 | Gene-program expression heatmap | `plot_gene_set_heatmap()` | Resolves named gene sets from a reusable prepared normalized-expression object, optionally aggregates samples, and displays genes in ordered program slices. | ComplexHeatmap object, displayed and pre-scaled matrices, log2 CPM, gene mapping, missing genes, aligned metadata, row split, colour function, DGEList, and normalization settings. |
-| Differential-expression heatmap | `plot_de_heatmap()` | Selects directional DE genes and displays normalized sample-level expression with optional visualization-only batch correction and marked-gene labels. | ComplexHeatmap object, displayed matrix, corrected expression, selected DE rows, ordered metadata, row split, labels, and colour function. |
+| Differential-expression heatmap | `plot_DE_heatmap()` | Plots direction-split group means from a Seurat object or expression matrix and metadata. | Heatmap, plotted values, group means, selected DE rows, group sizes, unmatched genes, and colour function. |
 | Differential-expression visualization | `plot_signed_manhattan()` | Displays signed adjusted-p-value significance for every tested gene across comparisons and sorting groups. | Plot, complete plotting data, selected labels, per-panel summary, colours, and cutoff metadata. |
 | TF activity inference | `infer_bulk_tf_activity()` | Infers sample-level transcription-factor activities from prepared expression and a signed regulator-target network. | `bulk_tf_activity` object with activity matrices, coverage, mapping, QC, and provenance. |
 | TF differential activity | `limma_tf_pairwise()` | Tests pairwise TF-activity differences with optional covariates and repeated-measure blocking. | Results, limma fit/design/contrast, selected metadata, and model diagnostics. |
@@ -1430,56 +1430,50 @@ The heatmap is descriptive and does not replace design-aware differential
 expression or biological replication checks. The heatmap function requires
 ComplexHeatmap and circlize; preparation requires edgeR.
 
-### `plot_de_heatmap(...)`
+### `plot_DE_heatmap(...)`
 
-Builds a direction-split ComplexHeatmap from an existing normalized,
-preferably log-transformed gene-by-sample expression matrix and a compatible
-differential-expression table. It selects the strongest negative and positive
-effects independently, while `force_genes` can retain biologically important
-genes that are present and have a non-zero effect direction.
+Plots selected DE genes as group means. Supply a Seurat object or a normalized
+gene-by-cell or gene-by-sample matrix and metadata keyed by column ID. Both
+paths share the same DE filtering, direction splits, row scaling, and
+within-direction ordering or clustering.
 
 ```r
-heatmap_result <- plot_de_heatmap(
-  expr = voom_result$voom$E,
-  meta = project$metadata,
-  de = voom_result$results,
-  gene_key_col = "gene_id",
-  gene_label_col = "gene_name",
-  group_col = "Condition",
-  group_order = c("Control", "Treated"),
-  annotation_cols = c("Condition", "Batch"),
-  max_genes_per_side = 25,
-  force_genes = c("GATA1", "SPI1"),
-  label_force_genes = TRUE,
-  save = "outputs/de_heatmap.pdf"
+# Seurat expression, using the RNA data layer by default
+hm <- plot_DE_heatmap(
+    de_result = single_cell_de, object = seu,
+    group_col = "Condition", group_order = c("Control", "Treated")
 )
 
-heatmap_result$selected_de
-heatmap_result$matrix
-heatmap_result$metadata
+# Matrix input, using limma-voom expression on its existing scale
+hm <- plot_DE_heatmap(
+    de_result = voom_result, expr = voom_result$voom$E,
+    meta = project$metadata, gene_col = "gene_id",
+    group_col = "Condition", group_order = c("Control", "Treated"),
+    n_genes_per_direction = 25
+)
+
+hm$plot_matrix
+hm$group_means
+hm$selected_de
 ```
 
-Automatic selection requires the adjusted-p-value and absolute log-fold-change
-cutoffs and can rank first by adjusted p-value or effect magnitude. Duplicate
-gene keys retain the row with the smallest adjusted p-value and then strongest
-absolute effect. Gene rows are split into explicitly labelled negative and
-positive directions. Row z-scores and symmetric value capping are optional;
-zero-variance genes are removed before z-scoring.
+Use `gene_col` when the DE table has multiple possible identifiers. It must
+match the expression row names. Seurat input defaults to
+`log1p(mean(expm1(x)))`. Matrix input defaults to `mean(x)`, which is
+appropriate for voom log2 expression. Set `mean_expression` explicitly
+when a different averaging scale is needed. The group means are descriptive.
 
-`batch_col`, `batch2_col`, and numeric `covariate_cols` invoke
-`limma::removeBatchEffect()` only for the displayed expression matrix.
-Biological effects listed in `preserve_cols` are retained in that correction
-design. Neither the supplied DE statistics nor the original expression matrix
-is modified. This visualization-only correction must not be interpreted as a
-replacement for modeling batch, donors, pairing, or covariates in the original
-differential-expression analysis.
+This replaces `plot_de_heatmap()`. Use `de_result` in place of `de`,
+`gene_col` in place of `gene_key_col`, and `plot_matrix` in place of the
+old return field `matrix`. The replacement shows one column per group.
+Sample-level annotations, forced-gene selection, visualization-only batch
+correction, and file export options from the former helper are no longer
+part of this interface. Use `draw_heatmap = FALSE` to assemble the heatmap
+for drawing or saving with ComplexHeatmap and an R graphics device.
 
-The function returns the assembled heatmap, displayed matrix, complete
-corrected expression matrix, selected DE rows, ordered metadata, directional
-row split, marked labels, and colour function. Required packages are
-ComplexHeatmap and circlize, plus limma only when visualization correction is
-requested. Input expression must already be normalized/log-scale; raw counts
-must not be passed directly.
+Requires Matrix, ComplexHeatmap, and circlize. Seurat input additionally
+requires SeuratObject. For a Seurat v5 assay with multiple matching layers,
+provide one usable layer or join the layers before calling the helper.
 
 ### `plot_signed_manhattan(...)`
 
@@ -1699,7 +1693,8 @@ species-specific NicheNet model.
 | `BULK_QC_MACARON_COLORS` | 12 muted colours beginning with neutral grey | Default ordered groups in `plot_bulk_qc()`, especially when the first group is a reference or control. |
 | `BULK_VIOLIN_MACARON_COLORS` | 12 muted pastel hexadecimal colours | Default ordered groups in `plot_bulk_violin()`. |
 | `EDGER_MA_COLORS` | Up `#D87A91`, Down `#69A9A4`, NS `#D5D8DB` | Significance colours in `plot_edgeR_MA()`. |
-| `DE_HEATMAP_COLORS` | Blue, white, and muted red | Default symmetric low-midpoint-high scale in `plot_de_heatmap()`. |
+| `DE_HEATMAP_COLORS` | Blue, white, and muted red | Reusable symmetric low-midpoint-high scale. |
+| `GROUP_DE_HEATMAP_COLORS` | Eight sequential BuPu colours | Default palette in `plot_DE_heatmap()`. |
 | `GENE_SET_HEATMAP_COLORS` | Five light-to-dark purple colours | Default expression scale in `plot_gene_set_heatmap()`. |
 | `SIGNED_MANHATTAN_MACARON_COLORS` | 12 muted comparison colours | Default comparison labels in `plot_signed_manhattan()`. |
 | `BULK_PAIRED_EXPRESSION_COLORS` | Six muted macaron colours | Default groups in `plot_bulk_paired_expression()`. |

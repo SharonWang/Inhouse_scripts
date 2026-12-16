@@ -115,7 +115,7 @@ EDGER_MA_COLORS <- c(
 
 #' Diverging palette for differential-expression heatmaps
 #'
-#' A reusable blue-white-red palette supplied with [plot_de_heatmap()]. The
+#' A reusable blue-white-red palette for signed expression heatmaps. The
 #' low, midpoint, and high colours are intentionally unnamed because they map
 #' directly to the symmetric heatmap scale.
 #'
@@ -127,6 +127,13 @@ DE_HEATMAP_COLORS <- c(
     "#5B78A5", # lower expression
     "#FFFFFF", # midpoint
     "#C76B6B"  # higher expression
+)
+
+
+#' Sequential BuPu colours for grouped differential-expression heatmaps
+GROUP_DE_HEATMAP_COLORS <- c(
+    "#F7FCFD", "#E0ECF4", "#BFD3E6", "#9EBCDA",
+    "#8C96C6", "#8C6BB1", "#88419D", "#810F7C"
 )
 
 
@@ -9067,909 +9074,1427 @@ plot_gene_set_heatmap <- function(
 }
 
 
-#' Plot a differential-expression-selected expression heatmap
+#' Plot differential-expression genes as group-mean expression
 #'
-#' Select the strongest negatively and positively changing genes from a
-#' differential-expression table, optionally force specified genes into the
-#' selection, and display their normalized sample-level expression in a
-#' direction-split ComplexHeatmap. Optional batch correction affects the
-#' visualization matrix only and never changes the supplied DE statistics.
-#'
-#' @param expr Numeric gene-by-sample matrix of normalized, preferably
-#'   log-transformed expression values. Row names must match `gene_key_col` in
-#'   `de`, and column names must match metadata sample identifiers. Do not pass
-#'   raw counts directly.
-#' @param meta Data frame containing one row per sample and the grouping,
-#'   ordering, annotation, batch, covariate, and preservation fields requested
-#'   below.
-#' @param de Data frame containing one row per tested gene and at least the
-#'   columns named by `gene_key_col`, `logfc_col`, and `padj_col`.
-#' @param gene_key_col Character scalar naming the stable gene key in `de` that
-#'   matches `rownames(expr)`.
-#' @param gene_label_col `NULL` or a character scalar naming the preferred
-#'   display-label column in `de`. Missing or blank labels fall back to the
-#'   stable gene key.
-#' @param logfc_col Character scalar naming the numeric log2-fold-change column.
-#'   Positive values are assigned the positive side label and negative values
-#'   the negative side label.
-#' @param padj_col Character scalar naming the numeric adjusted-p-value column.
-#'   Values must be finite and between zero and one.
-#' @param sample_id_col `NULL` or a character scalar naming sample identifiers
-#'   in `meta`. Metadata row names are used when this is `NULL`.
-#' @param group_col Character scalar naming the biological group column in
-#'   `meta`.
-#' @param group_order `NULL` or a unique character vector defining biological
-#'   group order. Observed groups omitted from the vector are appended in
-#'   first-seen order; unobserved supplied values are dropped.
-#' @param side_labels Named character vector containing unique `negative` and
-#'   `positive` labels for the two directional row slices.
-#' @param fdr_cutoff Numeric scalar in `(0, 1]` defining adjusted-p-value
-#'   significance for automatic gene selection.
-#' @param logfc_cutoff Non-negative numeric scalar defining the minimum absolute
-#'   log2 fold change for automatic gene selection.
-#' @param max_genes_per_side Non-negative integer giving the target maximum
-#'   number of selected genes in each direction. Forced genes reserve slots but
-#'   can exceed this maximum when more are requested.
-#' @param force_genes `NULL` or a character vector of gene keys or display
-#'   labels to include when present and directionally non-zero, regardless of
-#'   the DE cutoffs.
-#' @param rank_by Character scalar. `"padj"` ranks by adjusted p-value then
-#'   absolute effect; `"abs_logFC"` reverses those priorities.
-#' @param batch_col,batch2_col `NULL` or character scalars naming categorical
-#'   nuisance variables removed from the visualization matrix with
-#'   [limma::removeBatchEffect()].
-#' @param covariate_cols `NULL` or a character vector naming numeric nuisance
-#'   covariates removed from the visualization matrix.
-#' @param preserve_cols `NULL` or a character vector naming biological effects
-#'   represented in the design supplied to [limma::removeBatchEffect()]. These
-#'   variables are preserved during visualization-only correction.
-#' @param row_zscore Logical scalar. Whether to standardize each selected gene
-#'   across samples. Zero-variance genes are removed before scaling.
-#' @param z_cap `NULL` or a positive numeric scalar used to symmetrically cap
-#'   displayed matrix values after optional row standardization.
-#' @param order_by `NULL` or a character vector naming metadata columns used to
-#'   order heatmap columns. The default uses `group_col`.
-#' @param annotation_cols `NULL` or a character vector naming metadata columns
-#'   shown above the heatmap. The default uses `group_col`.
-#' @param annotation_colors `NULL` or a named list of annotation colour maps
-#'   passed to [ComplexHeatmap::HeatmapAnnotation()].
-#' @param show_annotation_name Logical scalar. Whether top-annotation names are
-#'   displayed.
-#' @param label_genes `NULL` or a character vector of selected gene keys or
-#'   display labels to mark beside the heatmap.
-#' @param label_top_per_side Non-negative integer giving the maximum number of
-#'   automatically marked genes in each direction.
-#' @param label_force_genes Logical scalar. Whether successfully selected forced
-#'   genes are marked automatically.
-#' @param label_side One of `"left"` or `"right"`, controlling the side used by
-#'   the marked-gene row annotation.
-#' @param label_fontsize Positive numeric scalar controlling marked-gene text.
-#' @param label_italic Logical scalar. Whether marked-gene labels use italic
-#'   text.
-#' @param label_link_width_mm,label_padding_mm Non-negative numeric scalars
-#'   controlling marked-gene connector width and label padding in millimetres.
-#' @param cluster_rows Logical scalar. Whether rows are clustered within the
-#'   heatmap.
-#' @param cluster_row_slices Logical scalar. Whether the negative and positive
-#'   directional slices are clustered relative to each other.
-#' @param show_row_dend Logical scalar. Whether to display the row dendrogram.
-#' @param cluster_columns Logical scalar. Whether sample columns are clustered.
-#'   Enabling this can override the visible `order_by` arrangement.
-#' @param show_column_dend Logical scalar. Whether to display the column
-#'   dendrogram.
-#' @param clustering_distance_rows Character scalar or distance function passed
-#'   to [ComplexHeatmap::Heatmap()] for row clustering.
-#' @param clustering_method_rows Character scalar naming the row-clustering
-#'   linkage method passed to [ComplexHeatmap::Heatmap()].
-#' @param heatmap_colors Character vector of exactly three valid colours for
-#'   low, midpoint, and high values. The default is `DE_HEATMAP_COLORS`.
-#' @param heatmap_name Non-empty character scalar used as the heatmap name.
-#' @param show_column_names,show_row_names Logical scalars controlling sample
-#'   and gene names drawn by the main heatmap body.
-#' @param border Logical scalar. Whether to draw a heatmap border.
-#' @param cell_border Character scalar specifying cell-border colour.
-#' @param cell_border_lwd Non-negative numeric scalar controlling cell-border
-#'   line width.
-#' @param row_gap_mm Non-negative numeric scalar controlling directional-slice
-#'   spacing in millimetres.
-#' @param use_raster Logical scalar passed to [ComplexHeatmap::Heatmap()].
-#' @param heatmap_legend_title Character scalar used as the heatmap legend title.
-#' @param width,height Positive numeric scalars giving saved figure dimensions
-#'   in inches.
-#' @param save `NULL` or a character scalar giving an output path. PDF files use
-#'   `grDevices::cairo_pdf`; other paths are written as 300-dpi PNG files.
-#' @param draw_plot Logical scalar. Whether to draw the heatmap on the current
-#'   graphics device in addition to any saved output.
-#' @param verbose Logical scalar. Whether to report directional gene counts and
-#'   visualization-correction details.
-#'
-#' @return Invisibly returns a named list containing:
-#'   \describe{
-#'     \item{heatmap}{The assembled `Heatmap` or `HeatmapList` object.}
-#'     \item{matrix}{The selected, optionally corrected, row-standardized, and
-#'       capped matrix displayed by the heatmap.}
-#'     \item{expression_corrected}{The complete normalized input matrix after
-#'       optional visualization-only batch correction and before selection or
-#'       row standardization.}
-#'     \item{selected_de}{The resolved DE rows used in the heatmap, including
-#'       internal gene keys, labels, effects, adjusted p-values, directions,
-#'       and unique display labels.}
-#'     \item{metadata}{Expression-aligned metadata in displayed column order.}
-#'     \item{row_split}{Directional factor aligned to heatmap rows.}
-#'     \item{labels}{Display labels marked by `anno_mark`, or `character(0)`.}
-#'     \item{col_fun}{The colour-mapping function used by the heatmap.}
-#'   }
-#'
-#' @details
-#' DE-based gene selection is a visualization choice and must not be reused as
-#' an independent statistical test. Batch correction is applied only to the
-#' expression matrix displayed here; the original DE table remains unchanged.
-#' Required packages are `ComplexHeatmap` and `circlize`; `limma` is additionally
-#' required when any visualization-correction variable is supplied.
-#'
-#' @examples
-#' \dontrun{
-#' heatmap_result <- plot_de_heatmap(
-#'     expr = voom_result$voom$E,
-#'     meta = project$metadata,
-#'     de = voom_result$results,
-#'     gene_key_col = "gene_id",
-#'     gene_label_col = "gene_name",
-#'     group_col = "Condition",
-#'     group_order = c("Control", "Treated"),
-#'     annotation_cols = c("Condition", "Batch"),
-#'     max_genes_per_side = 25,
-#'     draw_plot = TRUE,
-#'     save = "outputs/de_heatmap.pdf"
-#' )
-#' heatmap_result$selected_de
-#' heatmap_result$matrix
-#' }
-#'
+#' @param de_result DE data frame, edgeR TopTags, or list with a `results`
+#'   data frame. Gene identifiers must match expression row names.
+#' @param object Seurat object. Supply this or the `expr` and `meta` pair.
+#' @param group_col Metadata column defining the heatmap groups.
+#' @param group_order Distinct group labels in display order.
+#' @param gene_col Gene identifier column. Autodetected or taken from row names.
+#' @param logfc_col Column containing log fold changes.
+#' @param fdr_col Adjusted p-value column. Autodetected if NULL.
+#' @param direction_col Column with DE direction labels, if present.
+#' @param direction_order Optional order of the displayed direction blocks.
+#' @param positive_group Group corresponding to positive logFC when inferring
+#'   direction for two groups. Defaults to the second group.
+#' @param fdr_cutoff,logfc_cutoff Maximum adjusted p-value and minimum absolute
+#'   fold change on the log scale. NULL disables the respective cutoff.
+#' @param expr_cutoff,expr_col Optional minimum abundance and its DE column.
+#' @param n_genes_per_direction Optional maximum selected genes per direction.
+#' @param exclude_directions Direction labels to exclude, case-insensitively.
+#' @param order_by Initial ranking by absolute logFC or adjusted p-value.
+#' @param cluster_rows Whether to cluster genes within each direction.
+#' @param clustering_distance,clustering_method Distance and linkage used
+#'   when ordering genes within each direction block.
+#' @param assay,layer Assay and expression layer or slot for Seurat input.
+#' @param mean_expression Use `"log1p_mean"` to back-transform normalized
+#'   natural-log1p values, take linear means, and reapply log1p;
+#'   `"linear_mean"` returns linear means; `"as_is"` averages input values.
+#'   Defaults to log1p_mean for Seurat and as_is for matrix input.
+#' @param row_scaling Transformation applied to group means by gene. One of
+#'   `"zscore"`, `"center"`, `"none"`, or `"minmax"`.
+#' @param colour_limit Optional positive limit used to map values to colours.
+#' @param colours Ordered colour vector. Defaults to GROUP_DE_HEATMAP_COLORS.
+#' @param show_gene_names,show_column_names,show_direction,show_legend Include
+#'   row labels, group names, direction titles, and the legend, respectively.
+#' @param row_font_size,column_font_size,direction_font_size Font sizes in points.
+#' @param column_names_rot Rotation of group labels in degrees.
+#' @param row_gap Gap between direction blocks in millimetres.
+#' @param cell_height,cell_width Heatmap cell dimensions in millimetres.
+#' @param heatmap_name Legend title. Defaults to a label for the scaling mode.
+#' @param draw_heatmap Whether to draw the ComplexHeatmap immediately.
+#' @param verbose Whether to print gene filters and group counts.
+#' @param expr Numeric genes-by-cells or genes-by-samples expression matrix.
+#'   Supports sparse Matrix objects. Row and column identifiers must be unique.
+#' @param meta Data frame keyed by observation ID in its row names. Every
+#'   expression column must have a metadata row. Row order may differ.
+#' @return Invisibly, a list with the ComplexHeatmap, plotted values, unscaled
+#'   group means, selected DE rows, group sizes, unmatched genes and colour
+#'   function. Columns represent groups for either input mode.
 #' @export
-plot_de_heatmap <- function(
-    expr,
-    meta,
-    de,
-    gene_key_col = "gene",
-    gene_label_col = NULL,
-    logfc_col = "logFC",
-    padj_col = "adj.P.Val",
-    sample_id_col = NULL,
+plot_DE_heatmap <- function(
+    de_result,
+    object = NULL,
     group_col,
-    group_order = NULL,
-    side_labels = c(negative = "Lower", positive = "Higher"),
+    group_order,
+
+    # DE result columns
+    gene_col = NULL,
+    logfc_col = "logFC",
+    fdr_col = NULL,
+    direction_col = "Direction",
+    direction_order = NULL,
+    positive_group = NULL,
+
+    # Gene filtering
     fdr_cutoff = 0.05,
     logfc_cutoff = 0,
-    max_genes_per_side = 25,
-    force_genes = NULL,
-    rank_by = c("padj", "abs_logFC"),
-    batch_col = NULL,
-    batch2_col = NULL,
-    covariate_cols = NULL,
-    preserve_cols = NULL,
-    row_zscore = TRUE,
-    z_cap = 2.5,
-    order_by = NULL,
-    annotation_cols = NULL,
-    annotation_colors = NULL,
-    show_annotation_name = FALSE,
-    label_genes = NULL,
-    label_top_per_side = 0,
-    label_force_genes = TRUE,
-    label_side = c("left", "right"),
-    label_fontsize = 9,
-    label_italic = TRUE,
-    label_link_width_mm = 4,
-    label_padding_mm = 1,
+    expr_cutoff = NULL,
+    expr_col = NULL,
+    n_genes_per_direction = NULL,
+    exclude_directions = c(
+        "NS",
+        "Not significant",
+        "Non-significant",
+        "Unchanged"
+    ),
+
+    # Gene ordering and clustering
+    order_by = c("logFC", "adj.p"),
     cluster_rows = TRUE,
-    cluster_row_slices = FALSE,
-    show_row_dend = FALSE,
-    cluster_columns = FALSE,
-    show_column_dend = FALSE,
-    clustering_distance_rows = "euclidean",
-    clustering_method_rows = "ward.D2",
-    heatmap_colors = DE_HEATMAP_COLORS,
-    heatmap_name = "Row z-score",
-    show_column_names = FALSE,
-    show_row_names = FALSE,
-    border = TRUE,
-    cell_border = "white",
-    cell_border_lwd = 0.4,
-    row_gap_mm = 1.5,
-    use_raster = FALSE,
-    heatmap_legend_title = "Expression\nrow z-score",
-    width = 7,
-    height = 8,
-    save = NULL,
-    draw_plot = TRUE,
-    verbose = TRUE
+    clustering_distance = c(
+        "pearson",
+        "spearman",
+        "euclidean"
+    ),
+    clustering_method = "ward.D2",
+
+    # Expression extraction
+    assay = "RNA",
+    layer = "data",
+    mean_expression = c(
+        "log1p_mean",
+        "linear_mean",
+        "as_is"
+    ),
+
+    # Row scaling
+    row_scaling = c(
+        "zscore",
+        "center",
+        "none",
+        "minmax"
+    ),
+
+    # Colour settings
+    colour_limit = NULL,
+    colours = GROUP_DE_HEATMAP_COLORS,
+
+    # Heatmap appearance
+    show_gene_names = FALSE,
+    show_column_names = TRUE,
+    show_direction = FALSE,
+    show_legend = TRUE,
+
+    row_font_size = 8,
+    column_font_size = 11,
+    column_names_rot = 90,
+    direction_font_size = 10,
+
+    row_gap = 0,
+    cell_height = 2,
+    cell_width = 10,
+    heatmap_name = NULL,
+
+    # Output
+    draw_heatmap = TRUE,
+    verbose = TRUE,
+    expr = NULL,
+    meta = NULL
 ) {
-    required_packages <- c("ComplexHeatmap", "circlize")
-    missing_packages <- required_packages[!vapply(
-        required_packages,
-        requireNamespace,
-        logical(1),
-        quietly = TRUE
-    )]
-    if (length(missing_packages) > 0L) {
-        stop(
-            "Please install required package(s): ",
-            paste(missing_packages, collapse = ", "), call. = FALSE
-        )
-    }
-    correction_requested <- !is.null(batch_col) || !is.null(batch2_col) ||
-        !is.null(covariate_cols)
-    if (correction_requested && !requireNamespace("limma", quietly = TRUE)) {
-        stop("Package 'limma' is required for removeBatchEffect().",
-             call. = FALSE)
-    }
 
-    rank_by <- match.arg(rank_by)
-    label_side <- match.arg(label_side)
-    scalar_text <- function(x) {
-        is.character(x) && length(x) == 1L && !is.na(x) && nzchar(x)
-    }
-    column_arguments <- list(
-        gene_key_col = gene_key_col,
-        logfc_col = logfc_col,
-        padj_col = padj_col,
-        group_col = group_col
-    )
-    invalid_columns <- names(column_arguments)[!vapply(
-        column_arguments, scalar_text, logical(1)
-    )]
-    if (length(invalid_columns) > 0L ||
-        (!is.null(gene_label_col) && !scalar_text(gene_label_col)) ||
-        (!is.null(sample_id_col) && !scalar_text(sample_id_col)) ||
-        (!is.null(batch_col) && !scalar_text(batch_col)) ||
-        (!is.null(batch2_col) && !scalar_text(batch2_col))) {
-        stop("Column-name arguments must be NULL or non-empty strings as allowed.",
-             call. = FALSE)
-    }
-    if (!is.null(preserve_cols) && !correction_requested) {
-        stop(
-            "`preserve_cols` is only used when a batch or covariate correction ",
-            "is requested.", call. = FALSE
-        )
-    }
-    if (!(scalar_text(clustering_distance_rows) ||
-        is.function(clustering_distance_rows)) ||
-        !scalar_text(clustering_method_rows)) {
-        stop("Row clustering distance and method arguments are invalid.",
-             call. = FALSE)
-    }
+    # Check packages and arguments
 
-    logical_arguments <- list(
-        row_zscore = row_zscore,
-        show_annotation_name = show_annotation_name,
-        label_force_genes = label_force_genes,
-        label_italic = label_italic,
-        cluster_rows = cluster_rows,
-        cluster_row_slices = cluster_row_slices,
-        show_row_dend = show_row_dend,
-        cluster_columns = cluster_columns,
-        show_column_dend = show_column_dend,
-        show_column_names = show_column_names,
-        show_row_names = show_row_names,
-        border = border,
-        use_raster = use_raster,
-        draw_plot = draw_plot,
-        verbose = verbose
-    )
-    invalid_logical <- names(logical_arguments)[!vapply(
-        logical_arguments,
-        function(x) is.logical(x) && length(x) == 1L && !is.na(x),
-        logical(1)
-    )]
-    if (length(invalid_logical) > 0L) {
-        stop(
-            "These arguments must be single TRUE/FALSE values: ",
-            paste(invalid_logical, collapse = ", "), call. = FALSE
-        )
+    from_seurat <- !is.null(object)
+    if (from_seurat && (!is.null(expr) || !is.null(meta))) {
+        stop("Supply either object or the expr and meta pair.")
     }
-
-    numeric_arguments <- list(
-        fdr_cutoff = fdr_cutoff,
-        logfc_cutoff = logfc_cutoff,
-        label_fontsize = label_fontsize,
-        label_link_width_mm = label_link_width_mm,
-        label_padding_mm = label_padding_mm,
-        cell_border_lwd = cell_border_lwd,
-        row_gap_mm = row_gap_mm,
-        width = width,
-        height = height
-    )
-    invalid_numeric <- names(numeric_arguments)[!vapply(
-        numeric_arguments,
-        function(x) is.numeric(x) && length(x) == 1L &&
-            !is.na(x) && is.finite(x),
-        logical(1)
-    )]
-    if (length(invalid_numeric) > 0L) {
-        stop(
-            "These arguments must be finite numeric scalars: ",
-            paste(invalid_numeric, collapse = ", "), call. = FALSE
-        )
+    if (!from_seurat && (is.null(expr) || is.null(meta))) {
+        stop("Supply a Seurat object or both expr and meta.")
     }
-    if (fdr_cutoff <= 0 || fdr_cutoff > 1 || logfc_cutoff < 0 ||
-        label_fontsize <= 0 || label_link_width_mm < 0 ||
-        label_padding_mm < 0 || cell_border_lwd < 0 || row_gap_mm < 0 ||
-        width <= 0 || height <= 0) {
-        stop("Cutoffs and display dimensions are outside their allowed ranges.",
-             call. = FALSE)
+    if (from_seurat && !inherits(object, "Seurat")) {
+        stop("object must be a Seurat object.")
     }
-    integer_arguments <- list(
-        max_genes_per_side = max_genes_per_side,
-        label_top_per_side = label_top_per_side
-    )
-    invalid_integer <- names(integer_arguments)[!vapply(
-        integer_arguments,
-        function(x) is.numeric(x) && length(x) == 1L && !is.na(x) &&
-            is.finite(x) && x >= 0 && x == as.integer(x),
-        logical(1)
-    )]
-    if (length(invalid_integer) > 0L) {
-        stop(
-            "These arguments must be non-negative integers: ",
-            paste(invalid_integer, collapse = ", "), call. = FALSE
-        )
-    }
-    if (!is.null(z_cap) && (!is.numeric(z_cap) || length(z_cap) != 1L ||
-        is.na(z_cap) || !is.finite(z_cap) || z_cap <= 0)) {
-        stop("`z_cap` must be NULL or a positive numeric scalar.", call. = FALSE)
-    }
-    if (!is.character(heatmap_colors) || length(heatmap_colors) != 3L ||
-        anyNA(heatmap_colors) || any(!nzchar(heatmap_colors))) {
-        stop("`heatmap_colors` must contain exactly three colour strings.",
-             call. = FALSE)
-    }
-    if (!scalar_text(heatmap_name) || !scalar_text(heatmap_legend_title) ||
-        !scalar_text(cell_border) ||
-        (!is.null(save) && !scalar_text(save))) {
-        stop("Heatmap text and output-path arguments must be non-empty strings.",
-             call. = FALSE)
-    }
-
-    expr <- as.matrix(expr)
-    meta <- as.data.frame(meta)
-    de_original <- as.data.frame(de)
-    if (!is.numeric(expr) || nrow(expr) == 0L || ncol(expr) == 0L) {
-        stop("`expr` must be a non-empty numeric gene-by-sample matrix.",
-             call. = FALSE)
-    }
-    if (is.null(rownames(expr)) || is.null(colnames(expr)) ||
-        anyNA(rownames(expr)) || anyNA(colnames(expr)) ||
-        any(!nzchar(rownames(expr))) || any(!nzchar(colnames(expr)))) {
-        stop("`expr` requires non-empty gene row names and sample column names.",
-             call. = FALSE)
-    }
-    if (anyDuplicated(rownames(expr)) || anyDuplicated(colnames(expr))) {
-        stop("Expression gene and sample identifiers must be unique.",
-             call. = FALSE)
-    }
-    if (anyNA(expr) || any(!is.finite(expr))) {
-        stop("`expr` must contain only finite, non-missing values.",
-             call. = FALSE)
-    }
-    if (row_zscore && ncol(expr) < 2L) {
-        stop("At least two expression samples are required for row z-scores.",
-             call. = FALSE)
-    }
-
-    required_de_columns <- c(gene_key_col, logfc_col, padj_col)
-    missing_de_columns <- setdiff(required_de_columns, colnames(de_original))
-    if (length(missing_de_columns) > 0L) {
-        stop(
-            "DE table is missing: ",
-            paste(missing_de_columns, collapse = ", "), call. = FALSE
-        )
-    }
-    if (!group_col %in% colnames(meta)) {
-        stop("`group_col = \"", group_col, "\"` was not found in metadata.",
-             call. = FALSE)
-    }
-
-    if (is.null(sample_id_col)) {
-        if (is.null(rownames(meta))) {
-            stop("Metadata needs row names or `sample_id_col`.", call. = FALSE)
-        }
-        meta$.SampleID <- rownames(meta)
-    } else {
-        if (!sample_id_col %in% colnames(meta)) {
-            stop("sample_id_col '", sample_id_col, "' not found in metadata.",
-                 call. = FALSE)
-        }
-        meta$.SampleID <- as.character(meta[[sample_id_col]])
-    }
-    if (anyNA(meta$.SampleID) || any(!nzchar(meta$.SampleID)) ||
-        anyDuplicated(meta$.SampleID)) {
-        stop("Metadata sample IDs must be unique, non-empty, and non-missing.",
-             call. = FALSE)
-    }
-    missing_meta_samples <- setdiff(colnames(expr), meta$.SampleID)
-    if (length(missing_meta_samples) > 0L) {
-        stop(
-            "Some expression samples are absent from metadata: ",
-            paste(head(missing_meta_samples, 10L), collapse = ", "),
-            call. = FALSE
-        )
-    }
-    meta <- meta[match(colnames(expr), meta$.SampleID), , drop = FALSE]
-    rownames(meta) <- meta$.SampleID
-
-    observed_groups <- as.character(meta[[group_col]])
-    if (anyNA(observed_groups) || any(!nzchar(observed_groups))) {
-        stop("The selected group column contains missing or empty values.",
-             call. = FALSE)
-    }
-    observed_groups <- unique(observed_groups)
-    if (is.null(group_order)) {
-        group_order <- observed_groups
-    } else {
-        if (!is.character(group_order) || anyNA(group_order) ||
-            any(!nzchar(group_order)) || anyDuplicated(group_order)) {
-            stop("`group_order` must contain unique non-empty strings.",
-                 call. = FALSE)
-        }
-        group_order <- c(group_order, setdiff(observed_groups, group_order))
-        group_order <- group_order[group_order %in% observed_groups]
-    }
-    meta[[group_col]] <- factor(
-        as.character(meta[[group_col]]), levels = group_order
-    )
-
-    if (!is.character(side_labels) ||
-        !all(c("negative", "positive") %in% names(side_labels))) {
-        stop("`side_labels` must contain names 'negative' and 'positive'.",
-             call. = FALSE)
-    }
-    negative_label <- unname(side_labels[["negative"]])
-    positive_label <- unname(side_labels[["positive"]])
-    if (!scalar_text(negative_label) || !scalar_text(positive_label) ||
-        identical(negative_label, positive_label)) {
-        stop("Negative and positive side labels must be distinct strings.",
-             call. = FALSE)
-    }
-
-    de_data <- de_original
-    de_data$.GeneKey <- as.character(de_data[[gene_key_col]])
-    de_data$.GeneLabel <- if (!is.null(gene_label_col) &&
-        gene_label_col %in% colnames(de_data)) {
-        as.character(de_data[[gene_label_col]])
-    } else {
-        de_data$.GeneKey
-    }
-    bad_labels <- is.na(de_data$.GeneLabel) | !nzchar(de_data$.GeneLabel)
-    de_data$.GeneLabel[bad_labels] <- de_data$.GeneKey[bad_labels]
-    de_data$.logFC <- suppressWarnings(as.numeric(de_data[[logfc_col]]))
-    de_data$.padj <- suppressWarnings(as.numeric(de_data[[padj_col]]))
-    usable <- !is.na(de_data$.GeneKey) & nzchar(de_data$.GeneKey) &
-        is.finite(de_data$.logFC) & is.finite(de_data$.padj) &
-        de_data$.padj >= 0 & de_data$.padj <= 1
-    if (verbose && any(!usable)) {
-        message(sum(!usable), " unusable DE rows were ignored.")
-    }
-    de_data <- de_data[usable, , drop = FALSE]
-    if (nrow(de_data) == 0L) {
-        stop("No usable rows remain in the DE table.", call. = FALSE)
-    }
-    de_order <- order(de_data$.padj, -abs(de_data$.logFC))
-    de_data <- de_data[de_order, , drop = FALSE]
-    de_data <- de_data[!duplicated(de_data$.GeneKey), , drop = FALSE]
-
-    available <- de_data$.GeneKey %in% rownames(expr)
-    if (verbose && any(!available)) {
-        message(sum(!available), " DE genes were not present in expr and were ignored.")
-    }
-    de_data <- de_data[available, , drop = FALSE]
-    if (nrow(de_data) == 0L) {
-        stop("No DE genes were present in the expression matrix.", call. = FALSE)
-    }
-    de_data$.Direction <- NA_character_
-    de_data$.Direction[de_data$.logFC < 0] <- negative_label
-    de_data$.Direction[de_data$.logFC > 0] <- positive_label
-
-    rank_de <- function(data) {
-        if (nrow(data) == 0L) {
-            return(data)
-        }
-        row_order <- if (rank_by == "padj") {
-            order(data$.padj, -abs(data$.logFC))
-        } else {
-            order(-abs(data$.logFC), data$.padj)
-        }
-        data[row_order, , drop = FALSE]
-    }
-    bind_unique <- function(...) {
-        inputs <- list(...)
-        inputs <- inputs[vapply(inputs, nrow, integer(1)) > 0L]
-        if (length(inputs) == 0L) {
-            return(de_data[FALSE, , drop = FALSE])
-        }
-        output <- do.call(rbind, inputs)
-        output[!duplicated(output$.GeneKey), , drop = FALSE]
-    }
-
-    force_genes <- if (is.null(force_genes)) character(0) else
-        unique(as.character(force_genes))
-    force_genes <- force_genes[!is.na(force_genes) & nzchar(force_genes)]
-    force_match <- de_data$.GeneKey %in% force_genes |
-        de_data$.GeneLabel %in% force_genes
-    force_info <- de_data[force_match & !is.na(de_data$.Direction), , drop = FALSE]
-    if (length(force_genes) > 0L && verbose) {
-        matched_force <- unique(c(
-            force_info$.GeneKey[force_info$.GeneKey %in% force_genes],
-            force_info$.GeneLabel[force_info$.GeneLabel %in% force_genes]
-        ))
-        missing_force <- setdiff(force_genes, matched_force)
-        if (length(missing_force) > 0L) {
-            warning(
-                "Forced genes not found or lacking a non-zero direction: ",
-                paste(missing_force, collapse = ", "), call. = FALSE
-            )
+    if (missing(mean_expression) && !from_seurat) mean_expression <- "as_is"
+    packages <- c("Matrix", "ComplexHeatmap", "circlize")
+    if (from_seurat) packages <- c(packages, "SeuratObject")
+    for (pkg in packages) {
+        if (!requireNamespace(pkg, quietly = TRUE)) {
+            stop(pkg, " is required.")
         }
     }
-    force_negative <- force_info[
-        force_info$.Direction == negative_label, , drop = FALSE
-    ]
-    force_positive <- force_info[
-        force_info$.Direction == positive_label, , drop = FALSE
-    ]
 
-    significant_negative <- de_data[
-        de_data$.padj < fdr_cutoff & de_data$.logFC < -logfc_cutoff &
-            !de_data$.GeneKey %in% force_info$.GeneKey,
-        , drop = FALSE
-    ]
-    significant_positive <- de_data[
-        de_data$.padj < fdr_cutoff & de_data$.logFC > logfc_cutoff &
-            !de_data$.GeneKey %in% force_info$.GeneKey,
-        , drop = FALSE
-    ]
-    significant_negative <- rank_de(significant_negative)
-    significant_positive <- rank_de(significant_positive)
-    negative_slots <- max(0L, as.integer(max_genes_per_side) -
-        nrow(force_negative))
-    positive_slots <- max(0L, as.integer(max_genes_per_side) -
-        nrow(force_positive))
-    selected_negative <- bind_unique(
-        head(significant_negative, negative_slots), force_negative
-    )
-    selected_positive <- bind_unique(
-        head(significant_positive, positive_slots), force_positive
-    )
-    selected_de <- bind_unique(selected_negative, selected_positive)
-    if (nrow(selected_de) == 0L) {
-        stop("No DE genes passed the requested thresholds.", call. = FALSE)
+    order_by <- match.arg(order_by)
+    row_scaling <- match.arg(row_scaling)
+    mean_expression <- match.arg(mean_expression)
+    clustering_distance <- match.arg(clustering_distance)
+
+    group_order <- as.character(group_order)
+
+    if (
+        length(group_order) < 2L ||
+        anyDuplicated(group_order) ||
+        anyNA(group_order)
+    ) {
+        stop("Provide at least two distinct groups.")
     }
 
-    expr_visual <- expr
-    if (correction_requested) {
-        correction_columns <- c(batch_col, batch2_col, covariate_cols)
-        correction_columns <- correction_columns[!is.na(correction_columns)]
-        missing_correction <- setdiff(correction_columns, colnames(meta))
-        if (length(missing_correction) > 0L) {
+    if (is.null(positive_group)) {
+        positive_group <- group_order[2]
+    }
+
+    if (
+        length(positive_group) != 1L ||
+        !positive_group %in% group_order
+    ) {
+        stop("positive_group must occur in group_order.")
+    }
+
+    if (!is.null(n_genes_per_direction)) {
+
+        if (
+            length(n_genes_per_direction) != 1L ||
+            !is.finite(n_genes_per_direction) ||
+            n_genes_per_direction < 1 ||
+            n_genes_per_direction %% 1 != 0
+        ) {
             stop(
-                "Missing visualization-correction columns: ",
-                paste(missing_correction, collapse = ", "), call. = FALSE
+                "n_genes_per_direction must be ",
+                "a positive integer."
             )
         }
-        for (batch_name in c(batch_col, batch2_col)) {
-            if (!is.null(batch_name)) {
-                batch_values <- meta[[batch_name]]
-                if (anyNA(batch_values) || length(unique(batch_values)) < 2L) {
-                    stop("Batch columns require complete values and two levels.",
-                         call. = FALSE)
-                }
-            }
-        }
-        covariate_matrix <- NULL
-        if (!is.null(covariate_cols)) {
-            if (!is.character(covariate_cols) || anyDuplicated(covariate_cols)) {
-                stop("`covariate_cols` must contain unique column names.",
-                     call. = FALSE)
-            }
-            numeric_covariates <- vapply(
-                meta[covariate_cols], is.numeric, logical(1)
-            )
-            if (!all(numeric_covariates) ||
-                anyNA(meta[covariate_cols]) ||
-                any(!is.finite(as.matrix(meta[covariate_cols])))) {
-                stop("Visualization covariates must be complete finite numerics.",
-                     call. = FALSE)
-            }
-            covariate_matrix <- as.matrix(meta[covariate_cols])
-        }
+    }
 
-        preserve_design <- NULL
-        if (!is.null(preserve_cols)) {
-            if (!is.character(preserve_cols) || anyNA(preserve_cols) ||
-                any(!nzchar(preserve_cols)) || anyDuplicated(preserve_cols)) {
-                stop("`preserve_cols` must contain unique non-empty names.",
-                     call. = FALSE)
-            }
-            missing_preserve <- setdiff(preserve_cols, colnames(meta))
-            if (length(missing_preserve) > 0L) {
-                stop(
-                    "Missing preserve_cols: ",
-                    paste(missing_preserve, collapse = ", "), call. = FALSE
-                )
-            }
-            preserve_design <- stats::model.matrix(
-                stats::reformulate(preserve_cols), data = meta
-            )
-        }
-        expr_visual <- limma::removeBatchEffect(
-            expr,
-            batch = if (is.null(batch_col)) NULL else meta[[batch_col]],
-            batch2 = if (is.null(batch2_col)) NULL else meta[[batch2_col]],
-            covariates = covariate_matrix,
-            design = preserve_design
+    # Prepare limma or edgeR results
+
+    # Support edgeR TopTags objects
+    if (inherits(de_result, "TopTags")) {
+        de_result <- de_result$table
+    }
+
+    if (!is.data.frame(de_result) && is.list(de_result) &&
+        is.data.frame(de_result$results)) {
+        de_result <- de_result$results
+    }
+    de <- as.data.frame(de_result)
+
+    if (!nrow(de)) {
+        stop("The DE result is empty.")
+    }
+
+    if (!logfc_col %in% colnames(de)) {
+        stop("Cannot find logFC column: ", logfc_col)
+    }
+
+    # 2.1. Identify adjusted P value column
+
+    if (is.null(fdr_col)) {
+
+        candidates <- intersect(
+            c(
+                "adj.P.Val",
+                "FDR",
+                "padj",
+                "p_val_adj",
+                "adj.P"
+            ),
+            colnames(de)
         )
-        if (anyNA(expr_visual) || any(!is.finite(expr_visual))) {
-            stop("Visualization correction produced non-finite values.",
-                 call. = FALSE)
+
+        if (!length(candidates)) {
+            stop("Cannot identify adjusted P value column.")
         }
+
+        fdr_col <- candidates[1]
     }
 
-    heatmap_matrix <- expr_visual[selected_de$.GeneKey, , drop = FALSE]
-    if (is.null(order_by)) {
-        order_by <- group_col
-    }
-    if (!is.character(order_by) || length(order_by) == 0L ||
-        anyNA(order_by) || any(!nzchar(order_by)) || anyDuplicated(order_by)) {
-        stop("`order_by` must contain unique non-empty metadata columns.",
-             call. = FALSE)
-    }
-    missing_order_columns <- setdiff(order_by, colnames(meta))
-    if (length(missing_order_columns) > 0L) {
+    if (!fdr_col %in% colnames(de)) {
         stop(
-            "Missing order_by columns: ",
-            paste(missing_order_columns, collapse = ", "), call. = FALSE
+            "Cannot find adjusted P value column: ",
+            fdr_col
         )
     }
-    if (anyNA(meta[order_by])) {
-        stop("`order_by` columns cannot contain missing values.", call. = FALSE)
-    }
-    column_order_index <- do.call(order, c(meta[order_by], list(na.last = TRUE)))
-    column_order <- meta$.SampleID[column_order_index]
-    heatmap_matrix <- heatmap_matrix[, column_order, drop = FALSE]
-    column_metadata <- meta[column_order, , drop = FALSE]
 
-    if (row_zscore) {
-        row_sd <- apply(heatmap_matrix, 1L, stats::sd)
-        zero_variance <- !is.finite(row_sd) | row_sd == 0
-        if (any(zero_variance)) {
-            if (verbose) {
-                warning(
-                    sum(zero_variance),
-                    " selected genes had zero variance and were removed ",
-                    "before z-scoring.", call. = FALSE
-                )
-            }
-            heatmap_matrix <- heatmap_matrix[!zero_variance, , drop = FALSE]
-            selected_de <- selected_de[
-                selected_de$.GeneKey %in% rownames(heatmap_matrix), , drop = FALSE
-            ]
+    # 2.2. Identify expression abundance column
+
+    if (is.null(expr_col)) {
+
+        candidates <- intersect(
+            c("AveExpr", "logCPM"),
+            colnames(de)
+        )
+
+        if (length(candidates)) {
+            expr_col <- candidates[1]
         }
-        if (nrow(heatmap_matrix) == 0L) {
-            stop("No variable selected genes remain for row z-scoring.",
-                 call. = FALSE)
+    }
+
+    # 2.3. Identify gene names
+
+    if (is.null(gene_col)) {
+
+        candidates <- intersect(
+            c(
+                "Symbol",
+                "Gene",
+                "gene",
+                "gene_name",
+                "gene_symbol",
+                "symbol",
+                "GeneSymbol",
+                "Geneid"
+            ),
+            colnames(de)
+        )
+
+        if (length(candidates)) {
+            gene_col <- candidates[1]
         }
-        heatmap_scaled <- t(scale(t(heatmap_matrix)))
+    }
+
+    if (is.null(gene_col)) {
+
+        if (identical(
+            rownames(de),
+            as.character(seq_len(nrow(de)))
+        )) {
+            stop(
+                "Cannot identify gene names. ",
+                "Please specify gene_col."
+            )
+        }
+
+        de$.gene <- rownames(de)
+
     } else {
-        heatmap_scaled <- heatmap_matrix
-    }
-    if (!is.null(z_cap)) {
-        heatmap_scaled <- pmax(pmin(heatmap_scaled, z_cap), -z_cap)
+
+        if (!gene_col %in% colnames(de)) {
+            stop("Cannot find gene column: ", gene_col)
+        }
+
+        de$.gene <- as.character(de[[gene_col]])
     }
 
-    selected_de <- selected_de[
-        match(rownames(heatmap_scaled), selected_de$.GeneKey), , drop = FALSE
-    ]
-    display_labels <- make.unique(selected_de$.GeneLabel)
-    rownames(heatmap_scaled) <- display_labels
-    selected_de$.DisplayLabel <- display_labels
-    row_split <- factor(
-        selected_de$.Direction, levels = c(negative_label, positive_label)
+    de$.gene <- trimws(de$.gene)
+
+    de$.logFC <- as.numeric(
+        as.character(de[[logfc_col]])
     )
 
-    final_label_genes <- if (is.null(label_genes)) character(0) else
-        unique(as.character(label_genes))
-    final_label_genes <- final_label_genes[
-        !is.na(final_label_genes) & nzchar(final_label_genes)
+    de$.FDR <- as.numeric(
+        as.character(de[[fdr_col]])
+    )
+
+    # Prepare Direction information
+
+    original_direction_order <- NULL
+
+    if (direction_col %in% colnames(de)) {
+
+        # Preserve the existing Direction factor levels
+        if (is.factor(de[[direction_col]])) {
+
+            original_direction_order <- trimws(
+                levels(de[[direction_col]])
+            )
+        }
+
+        de$.Direction <- trimws(
+            as.character(de[[direction_col]])
+        )
+
+    } else {
+
+        # Infer Direction from logFC if absent
+        if (length(group_order) != 2L) {
+            stop(
+                "Direction must be provided when ",
+                "plotting more than two groups."
+            )
+        }
+
+        negative_group <- setdiff(
+            group_order,
+            positive_group
+        )
+
+        de$.Direction <- ifelse(
+
+            de$.logFC > 0,
+            paste0(positive_group, " higher"),
+
+            ifelse(
+                de$.logFC < 0,
+                paste0(negative_group, " higher"),
+                "NS"
+            )
+        )
+
+        original_direction_order <- paste0(
+            group_order,
+            " higher"
+        )
+    }
+
+    # Filter differential expression results
+
+    keep <- (
+        !is.na(de$.gene) &
+        nzchar(de$.gene) &
+        is.finite(de$.logFC) &
+        is.finite(de$.FDR) &
+        !is.na(de$.Direction) &
+        nzchar(de$.Direction) &
+        !tolower(de$.Direction) %in%
+            tolower(exclude_directions)
+    )
+
+    # Adjusted P value cutoff
+    if (!is.null(fdr_cutoff)) {
+        keep <- keep & de$.FDR <= fdr_cutoff
+    }
+
+    # Absolute logFC cutoff
+    if (!is.null(logfc_cutoff)) {
+
+        keep <- keep &
+            abs(de$.logFC) >= logfc_cutoff
+    }
+
+    # Expression abundance cutoff
+    if (!is.null(expr_cutoff)) {
+
+        if (
+            is.null(expr_col) ||
+            !expr_col %in% colnames(de)
+        ) {
+            stop(
+                "expr_cutoff was provided, but ",
+                "no abundance column was found."
+            )
+        }
+
+        abundance <- as.numeric(
+            as.character(de[[expr_col]])
+        )
+
+        keep <- keep &
+            is.finite(abundance) &
+            abundance >= expr_cutoff
+    }
+
+    de <- de[which(keep), , drop = FALSE]
+
+    if (!nrow(de)) {
+        stop("No genes remain after DE filtering.")
+    }
+
+    # Resolve either source to the same gene-by-observation matrix and metadata.
+    if (from_seurat) {
+        metadata <- object[[]]
+        if (!assay %in% names(object@assays)) stop("Cannot find assay: ", assay)
+        expression_matrix <- if (utils::packageVersion("SeuratObject") >= "5.0.0") {
+            SeuratObject::GetAssayData(object, assay = assay, layer = layer)
+        } else {
+            SeuratObject::GetAssayData(object, assay = assay, slot = layer)
+        }
+    } else {
+        if (!is.data.frame(meta)) stop("meta must be a data frame.")
+        metadata <- meta
+        expression_matrix <- expr
+    }
+    if ((!is.matrix(expression_matrix) || !is.numeric(expression_matrix)) &&
+        !inherits(expression_matrix, "dMatrix")) {
+        stop("Expression must be a numeric matrix or numeric Matrix object.")
+    }
+    gene_ids <- rownames(expression_matrix)
+    observation_ids <- colnames(expression_matrix)
+    valid_ids <- function(ids) {
+        length(ids) > 0L && !anyNA(ids) && all(nzchar(ids)) && !anyDuplicated(ids)
+    }
+    if (!valid_ids(gene_ids) || !valid_ids(observation_ids) ||
+        !valid_ids(rownames(metadata))) {
+        stop("Expression and metadata must have unique, non-empty identifiers.")
+    }
+    if (!all(observation_ids %in% rownames(metadata))) {
+        stop("Some expression columns have no matching metadata row.")
+    }
+    if (!group_col %in% names(metadata)) {
+        stop("Cannot find metadata column: ", group_col)
+    }
+
+    missing_genes <- setdiff(
+        unique(de$.gene),
+        rownames(expression_matrix)
+    )
+
+    de <- de[
+        de$.gene %in% rownames(expression_matrix),
+        ,
+        drop = FALSE
     ]
-    if (label_top_per_side > 0L) {
-        top_negative <- head(
-            rank_de(selected_de[selected_de$.Direction == negative_label,
-                                , drop = FALSE]),
-            as.integer(label_top_per_side)
+
+    if (!nrow(de)) {
+        stop(
+            "None of the DE genes were found ",
+            "in the expression matrix."
         )
-        top_positive <- head(
-            rank_de(selected_de[selected_de$.Direction == positive_label,
-                                , drop = FALSE]),
-            as.integer(label_top_per_side)
-        )
-        final_label_genes <- unique(c(
-            final_label_genes,
-            top_negative$.GeneKey,
-            top_negative$.GeneLabel,
-            top_positive$.GeneKey,
-            top_positive$.GeneLabel
-        ))
     }
-    if (label_force_genes && length(force_genes) > 0L) {
-        final_label_genes <- unique(c(final_label_genes, force_genes))
-    }
-    label_keep <- selected_de$.GeneKey %in% final_label_genes |
-        selected_de$.GeneLabel %in% final_label_genes
-    label_indices <- which(label_keep)
-    label_text <- selected_de$.GeneLabel[label_indices]
-    gene_mark <- NULL
-    if (length(label_indices) > 0L) {
-        gene_mark <- ComplexHeatmap::rowAnnotation(
-            Gene = ComplexHeatmap::anno_mark(
-                at = label_indices,
-                labels = label_text,
-                which = "row",
-                side = label_side,
-                labels_gp = grid::gpar(
-                    fontsize = label_fontsize,
-                    fontface = if (label_italic) "italic" else "plain"
+
+    # Determine Direction block order
+
+    available_directions <- unique(de$.Direction)
+
+    if (is.null(direction_order)) {
+
+        if (!is.null(original_direction_order)) {
+
+            direction_order <- c(
+
+                intersect(
+                    original_direction_order,
+                    available_directions
                 ),
-                link_gp = grid::gpar(col = "black", lwd = 0.6),
-                link_width = grid::unit(label_link_width_mm, "mm"),
-                padding = grid::unit(label_padding_mm, "mm"),
-                extend = grid::unit(c(2, 2), "mm")
+
+                setdiff(
+                    available_directions,
+                    original_direction_order
+                )
+            )
+
+        } else {
+
+            direction_order <- available_directions
+        }
+
+    } else {
+
+        direction_order <- as.character(direction_order)
+
+        if (anyDuplicated(direction_order)) {
+            stop(
+                "direction_order contains ",
+                "duplicated labels."
+            )
+        }
+
+        missing_directions <- setdiff(
+            available_directions,
+            direction_order
+        )
+
+        if (length(missing_directions)) {
+
+            stop(
+                "direction_order does not include: ",
+                paste(
+                    missing_directions,
+                    collapse = ", "
+                )
+            )
+        }
+
+        direction_order <- intersect(
+            direction_order,
+            available_directions
+        )
+    }
+
+    de$.Direction <- factor(
+        de$.Direction,
+        levels = direction_order
+    )
+
+    # Initial gene ordering within Direction
+
+    if (order_by == "logFC") {
+
+        # Largest absolute logFC first
+        idx <- order(
+            de$.Direction,
+            -abs(de$.logFC),
+            de$.FDR,
+            de$.gene
+        )
+
+    } else {
+
+        # Smallest adjusted P value first
+        idx <- order(
+            de$.Direction,
+            de$.FDR,
+            -abs(de$.logFC),
+            de$.gene
+        )
+    }
+
+    de <- de[idx, , drop = FALSE]
+
+    # 7.1. Remove duplicated genes
+
+    duplicated_genes <- unique(
+        de$.gene[duplicated(de$.gene)]
+    )
+
+    de <- de[
+        !duplicated(de$.gene),
+        ,
+        drop = FALSE
+    ]
+
+    # 7.2. Select top N genes per Direction
+
+    if (!is.null(n_genes_per_direction)) {
+
+        idx <- split(
+            seq_len(nrow(de)),
+            de$.Direction,
+            drop = TRUE
+        )
+
+        idx <- unlist(
+
+            lapply(
+                idx,
+                head,
+                n = n_genes_per_direction
+            ),
+
+            use.names = FALSE
+        )
+
+        de <- de[idx, , drop = FALSE]
+    }
+
+    de$.Direction <- droplevels(de$.Direction)
+
+    genes <- de$.gene
+
+    # Match cells and metadata
+
+    cells <- intersect(
+        colnames(expression_matrix),
+        rownames(metadata)
+    )
+
+    cell_groups <- as.character(
+        metadata[cells, group_col, drop = TRUE]
+    )
+
+    keep_cells <- (
+        !is.na(cell_groups) &
+        cell_groups %in% group_order
+    )
+
+    cells <- cells[keep_cells]
+
+    cell_groups <- cell_groups[keep_cells]
+
+    cell_counts <- table(
+
+        factor(
+            cell_groups,
+            levels = group_order
+        )
+    )
+
+    if (any(cell_counts == 0)) {
+
+        stop(
+            "No observations found for: ",
+            paste(
+                names(cell_counts)[cell_counts == 0],
+                collapse = ", "
             )
         )
     }
 
-    if (is.null(annotation_cols)) {
-        annotation_cols <- group_col
-    }
-    if (!is.character(annotation_cols) || length(annotation_cols) == 0L ||
-        anyNA(annotation_cols) || any(!nzchar(annotation_cols)) ||
-        anyDuplicated(annotation_cols)) {
-        stop("`annotation_cols` must contain unique non-empty metadata columns.",
-             call. = FALSE)
-    }
-    missing_annotation_columns <- setdiff(annotation_cols, colnames(column_metadata))
-    if (length(missing_annotation_columns) > 0L) {
-        stop(
-            "Missing annotation columns: ",
-            paste(missing_annotation_columns, collapse = ", "), call. = FALSE
-        )
-    }
-    if (!is.null(annotation_colors) &&
-        (!is.list(annotation_colors) || is.null(names(annotation_colors)) ||
-         anyNA(names(annotation_colors)) || any(!nzchar(names(annotation_colors))))) {
-        stop("`annotation_colors` must be NULL or a named list.", call. = FALSE)
-    }
-    annotation_data <- column_metadata[, annotation_cols, drop = FALSE]
-    annotation_arguments <- list(
-        df = annotation_data,
-        show_annotation_name = show_annotation_name
-    )
-    if (!is.null(annotation_colors)) {
-        annotation_arguments$col <- annotation_colors
-    }
-    top_annotation <- do.call(
-        ComplexHeatmap::HeatmapAnnotation, annotation_arguments
-    )
+    expression_matrix <- expression_matrix[
+        genes,
+        cells,
+        drop = FALSE
+    ]
 
-    if (!is.null(z_cap)) {
-        color_limit <- z_cap
-    } else {
-        color_limit <- max(abs(heatmap_scaled))
-        if (!is.finite(color_limit) || color_limit == 0) {
-            color_limit <- 1
+    # Calculate mean expression by metadata group
+
+    # Available options:
+    #
+    # log1p_mean:
+    # log1p(mean(expm1(expression)))
+    #
+    # linear_mean:
+    # mean(expm1(expression))
+    #
+    # as_is:
+    # mean(expression)
+
+    if (any(!is.finite(expression_matrix))) {
+        stop("Selected expression contains non-finite values.")
+    }
+    if (mean_expression != "as_is") {
+        if ((from_seurat && layer != "data") || any(expression_matrix < 0)) {
+
+            stop(
+                "log1p_mean and linear_mean assume ",
+                "log1p-normalised expression. ",
+                "For other layers use ",
+                "mean_expression = 'as_is'."
+            )
+        }
+
+        # Preserve sparse matrices
+        if (inherits(
+            expression_matrix,
+            "sparseMatrix"
+        )) {
+
+            expression_matrix <- methods::as(
+                expression_matrix,
+                "dgCMatrix"
+            )
+
+            expression_matrix@x <- expm1(
+                expression_matrix@x
+            )
+
+        } else {
+
+            expression_matrix <- expm1(
+                as.matrix(expression_matrix)
+            )
         }
     }
-    color_function <- circlize::colorRamp2(
-        c(-color_limit, 0, color_limit), heatmap_colors
+
+    mean_mat <- do.call(
+
+        cbind,
+
+        lapply(group_order, function(g) {
+
+            x <- expression_matrix[
+                ,
+                cell_groups == g,
+                drop = FALSE
+            ]
+
+            if (inherits(x, "Matrix")) {
+
+                Matrix::rowMeans(x)
+
+            } else {
+
+                rowMeans(x)
+            }
+        })
     )
-    heatmap <- ComplexHeatmap::Heatmap(
-        heatmap_scaled,
-        name = heatmap_name,
-        col = color_function,
-        top_annotation = top_annotation,
-        split = row_split,
-        row_title = NULL,
-        row_gap = grid::unit(row_gap_mm, "mm"),
-        cluster_rows = cluster_rows,
-        cluster_row_slices = cluster_row_slices,
-        clustering_distance_rows = clustering_distance_rows,
-        clustering_method_rows = clustering_method_rows,
-        show_row_dend = show_row_dend,
-        cluster_columns = cluster_columns,
-        show_column_dend = show_column_dend,
-        show_column_names = show_column_names,
-        show_row_names = show_row_names,
-        border = border,
-        rect_gp = grid::gpar(col = cell_border, lwd = cell_border_lwd),
-        use_raster = use_raster,
-        heatmap_legend_param = list(
-            title = heatmap_legend_title,
-            title_gp = grid::gpar(fontsize = 10, fontface = "bold"),
-            labels_gp = grid::gpar(fontsize = 9)
-        )
-    )
-    heatmap_final <- if (is.null(gene_mark)) {
-        heatmap
-    } else if (label_side == "left") {
-        gene_mark + heatmap
-    } else {
-        heatmap + gene_mark
+
+    rownames(mean_mat) <- genes
+    colnames(mean_mat) <- group_order
+
+    if (mean_expression == "log1p_mean") {
+        mean_mat <- log1p(mean_mat)
     }
 
-    draw_heatmap <- function() {
-        ComplexHeatmap::draw(
-            heatmap_final,
-            heatmap_legend_side = "right",
-            annotation_legend_side = "right"
+    if (any(!is.finite(mean_mat))) {
+        stop(
+            "Mean expression matrix contains ",
+            "non-finite values."
         )
     }
-    if (!is.null(save)) {
-        save_heatmap <- function() {
-            if (grepl("\\.pdf$", save, ignore.case = TRUE)) {
-                grDevices::cairo_pdf(filename = if (is.null(save)) NA else save, width = width, height = height)
-            } else {
-                grDevices::png(
-                    filename = save,
-                    width = width,
-                    height = height,
-                    units = "in",
-                    res = 300
+
+    # Row scaling
+
+    scaled_mat <- switch(
+
+        row_scaling,
+
+        # ----------------------------------------------------
+        # No scaling
+        # ----------------------------------------------------
+
+        "none" = mean_mat,
+
+        # ----------------------------------------------------
+        # Row centering
+        # ----------------------------------------------------
+
+        "center" = {
+
+            sweep(
+                mean_mat,
+                1,
+                rowMeans(mean_mat),
+                FUN = "-"
+            )
+        },
+
+        # ----------------------------------------------------
+        # Conventional row Z-score
+        # ----------------------------------------------------
+
+        "zscore" = {
+
+            row_sd <- apply(
+                mean_mat,
+                1,
+                stats::sd
+            )
+
+            row_sd[
+                !is.finite(row_sd) |
+                row_sd == 0
+            ] <- 1
+
+            centered <- sweep(
+                mean_mat,
+                1,
+                rowMeans(mean_mat),
+                FUN = "-"
+            )
+
+            sweep(
+                centered,
+                1,
+                row_sd,
+                FUN = "/"
+            )
+        },
+
+        # ----------------------------------------------------
+        # Min-max scaling: 0-1
+        # ----------------------------------------------------
+
+        "minmax" = {
+
+            row_min <- apply(
+                mean_mat,
+                1,
+                min
+            )
+
+            row_max <- apply(
+                mean_mat,
+                1,
+                max
+            )
+
+            row_range <- row_max - row_min
+
+            row_range[row_range == 0] <- 1
+
+            shifted <- sweep(
+                mean_mat,
+                1,
+                row_min,
+                FUN = "-"
+            )
+
+            sweep(
+                shifted,
+                1,
+                row_range,
+                FUN = "/"
+            )
+        }
+    )
+
+    # For a sequential BuPu palette, negative values
+    # are displayed using the lowest colour.
+    #
+    # The original signed values remain in scaled_mat.
+
+    plot_mat <- scaled_mat
+
+    # plot_mat[plot_mat < 0] <- 0
+
+    # Hierarchical clustering within Direction blocks
+
+    cluster_gene_block <- function(
+        mat,
+        distance = "pearson",
+        method = "ward.D2"
+    ) {
+
+        # No clustering required for one gene
+        if (nrow(mat) <= 1L) {
+            return(seq_len(nrow(mat)))
+        }
+
+        # ----------------------------------------------------
+        # Pearson / Spearman correlation clustering
+        # ----------------------------------------------------
+
+        if (distance %in% c("pearson", "spearman")) {
+
+            row_sd <- apply(
+                mat,
+                1,
+                stats::sd
+            )
+
+            # Constant expression profiles cannot
+            # be used for correlation clustering
+            valid <- which(
+                is.finite(row_sd) &
+                row_sd > 0
+            )
+
+            invalid <- setdiff(
+                seq_len(nrow(mat)),
+                valid
+            )
+
+            if (length(valid) <= 1L) {
+                return(c(valid, invalid))
+            }
+
+            # Gene-gene correlation matrix
+            cor_mat <- stats::cor(
+
+                t(
+                    mat[
+                        valid,
+                        ,
+                        drop = FALSE
+                    ]
+                ),
+
+                method = distance
+            )
+
+            # Convert correlation into Euclidean
+            # chord distance:
+            #
+            # sqrt(2 * (1 - correlation))
+            #
+            # Appropriate for Ward.D2 clustering
+
+            dist_mat <- 2 * (1 - cor_mat)
+
+            # Avoid numerical precision errors
+            dist_mat[dist_mat < 0] <- 0
+
+            diag(dist_mat) <- 0
+
+            dist_obj <- stats::as.dist(
+                sqrt(dist_mat)
+            )
+
+            if (any(!is.finite(dist_obj))) {
+                stop(
+                    "Non-finite correlation ",
+                    "distances encountered."
                 )
             }
-            on.exit(grDevices::dev.off(), add = TRUE)
-            draw_heatmap()
+
+            # Preserve initial DE ordering if all
+            # expression profiles are equivalent
+            if (all(
+                as.numeric(dist_obj) < 1e-7
+            )) {
+                return(c(valid, invalid))
+            }
+
+            hc <- stats::hclust(
+                dist_obj,
+                method = method
+            )
+
+            # Constant-expression genes are appended
+            # after the clustered genes
+            return(
+                c(
+                    valid[hc$order],
+                    invalid
+                )
+            )
         }
-        save_heatmap()
+
+        # ----------------------------------------------------
+        # Euclidean distance clustering
+        # ----------------------------------------------------
+
+        dist_obj <- stats::dist(
+            mat,
+            method = "euclidean"
+        )
+
+        if (all(
+            as.numeric(dist_obj) < 1e-7
+        )) {
+            return(seq_len(nrow(mat)))
+        }
+
+        hc <- stats::hclust(
+            dist_obj,
+            method = method
+        )
+
+        return(hc$order)
     }
-    if (draw_plot) {
-        draw_heatmap()
+
+    # 11.1. Perform clustering
+
+    if (cluster_rows) {
+
+        if (
+            ncol(mean_mat) == 2L &&
+            clustering_distance %in%
+                c("pearson", "spearman")
+        ) {
+
+            warning(
+                "Correlation clustering with only ",
+                "two groups has limited resolution. ",
+                "Consider Euclidean distance or ",
+                "ordering by logFC."
+            )
+        }
+
+        # Split genes according to Direction
+        direction_indices <- split(
+            seq_len(nrow(mean_mat)),
+            de$.Direction,
+            drop = TRUE
+        )
+
+        # Cluster independently within each Direction
+        clustered_order <- unlist(
+
+            lapply(
+                direction_indices,
+                function(idx) {
+
+                    local_order <- cluster_gene_block(
+
+                        mat = mean_mat[
+                            idx,
+                            ,
+                            drop = FALSE
+                        ],
+
+                        distance = clustering_distance,
+                        method = clustering_method
+                    )
+
+                    idx[local_order]
+                }
+            ),
+
+            use.names = FALSE
+        )
+
+        # Synchronise DE result and all matrices
+        de <- de[
+            clustered_order,
+            ,
+            drop = FALSE
+        ]
+
+        mean_mat <- mean_mat[
+            clustered_order,
+            ,
+            drop = FALSE
+        ]
+
+        scaled_mat <- scaled_mat[
+            clustered_order,
+            ,
+            drop = FALSE
+        ]
+
+        plot_mat <- plot_mat[
+            clustered_order,
+            ,
+            drop = FALSE
+        ]
+
+        # Final clustered gene order
+        genes <- de$.gene
     }
+
+    # Define colour scale
+
+    signed_scale <- row_scaling %in% c(
+        "center",
+        "zscore"
+    )
+
+    # Automatically determine colour limit
+    if (is.null(colour_limit)) {
+
+        colour_limit <- if (signed_scale) {
+
+            max(abs(plot_mat), na.rm = TRUE)
+
+        } else {
+
+            max(plot_mat, na.rm = TRUE)
+        }
+
+        if (!is.finite(colour_limit) || colour_limit <= 0) {
+            colour_limit <- 1
+        }
+    }
+
+    if (
+        length(colour_limit) != 1L ||
+        !is.finite(colour_limit) ||
+        colour_limit <= 0
+    ) {
+        stop("colour_limit must be a positive number.")
+    }
+
+    # Define colour range
+    colour_min <- if (signed_scale) {
+        -colour_limit
+    } else {
+        0
+    }
+
+    col_fun <- circlize::colorRamp2(
+        seq(
+            colour_min,
+            colour_limit,
+            length.out = length(colours)
+        ),
+        colours
+    )
+
+    # Legend title
+    if (is.null(heatmap_name)) {
+
+        heatmap_name <- switch(
+            row_scaling,
+            "none"   = "Mean expression",
+            "center" = "Centered expression",
+            "zscore" = "Row Z-score",
+            "minmax" = "Relative expression"
+        )
+    }
+
+    # Prepare ordered gene information
+
+    gene_table <- data.frame(
+
+        Heatmap_order = seq_len(nrow(de)),
+
+        Gene = de$.gene,
+
+        Direction = as.character(
+            de$.Direction
+        ),
+
+        logFC = de$.logFC,
+
+        adj.P = de$.FDR,
+
+        stringsAsFactors = FALSE
+    )
+
+    # Add original mean expression of each group
+    gene_table <- cbind(
+        gene_table,
+        as.data.frame(mean_mat)
+    )
+
+    rownames(gene_table) <- NULL
+
+    genes_by_direction <- split(
+        genes,
+        de$.Direction,
+        drop = TRUE
+    )
+
+    # Check consistency before plotting
+    stopifnot(
+
+        identical(
+            genes,
+            rownames(mean_mat)
+        ),
+
+        identical(
+            genes,
+            rownames(scaled_mat)
+        ),
+
+        identical(
+            genes,
+            rownames(plot_mat)
+        ),
+
+        identical(
+            genes,
+            gene_table$Gene
+        )
+    )
+
+    # Generate ComplexHeatmap
+
+    ht <- ComplexHeatmap::Heatmap(
+
+        plot_mat,
+
+        name = heatmap_name,
+        col = col_fun,
+
+        # ----------------------------------------------------
+        # Clustering
+        # ----------------------------------------------------
+
+        # Hierarchical clustering has already
+        # been performed in Section 11.
+        #
+        # Disable further clustering to preserve
+        # the calculated order.
+
+        cluster_rows = FALSE,
+        cluster_columns = FALSE,
+
+        cluster_row_slices = FALSE,
+        cluster_column_slices = FALSE,
+
+        show_row_dend = FALSE,
+        show_column_dend = FALSE,
+
+        row_order = seq_len(
+            nrow(plot_mat)
+        ),
+
+        column_order = seq_len(
+            ncol(plot_mat)
+        ),
+
+        # ----------------------------------------------------
+        # Direction blocks
+        # ----------------------------------------------------
+
+        row_split = de$.Direction,
+
+        row_title = if (show_direction) {
+            levels(de$.Direction)
+        } else {
+            NULL
+        },
+
+        row_title_rot = 0,
+
+        row_title_gp = grid::gpar(
+            fontsize = direction_font_size,
+            fontface = "plain"
+        ),
+
+        row_gap = grid::unit(
+            row_gap,
+            "mm"
+        ),
+
+        # ----------------------------------------------------
+        # Gene names
+        # ----------------------------------------------------
+
+        show_row_names = show_gene_names,
+
+        row_names_gp = grid::gpar(
+            fontsize = row_font_size
+        ),
+
+        # ----------------------------------------------------
+        # Column names
+        # ----------------------------------------------------
+
+        show_column_names = show_column_names,
+
+        column_names_gp = grid::gpar(
+            fontsize = column_font_size
+        ),
+
+        column_names_rot = column_names_rot,
+
+        column_names_side = "bottom",
+
+        # ----------------------------------------------------
+        # Cell appearance
+        # ----------------------------------------------------
+
+        rect_gp = grid::gpar(
+            col = NA
+        ),
+
+        border = FALSE,
+
+        # ----------------------------------------------------
+        # Heatmap dimensions
+        # ----------------------------------------------------
+
+        height = grid::unit(
+            nrow(plot_mat) * cell_height,
+            "mm"
+        ),
+
+        width = grid::unit(
+            ncol(plot_mat) * cell_width,
+            "mm"
+        ),
+
+        # ----------------------------------------------------
+        # Legend
+        # ----------------------------------------------------
+
+        show_heatmap_legend = show_legend,
+
+        heatmap_legend_param = list(
+
+            title = heatmap_name,
+
+            title_gp = grid::gpar(
+                fontsize = 10,
+                fontface = "plain"
+            ),
+
+            labels_gp = grid::gpar(
+                fontsize = 9
+            ),
+
+            legend_height = grid::unit(
+                25,
+                "mm"
+            )
+        ),
+
+        use_raster = FALSE
+    )
+
+    # Draw heatmap
+
+    ht_drawn <- NULL
+
+    if (draw_heatmap) {
+
+        ht_drawn <- ComplexHeatmap::draw(
+
+            ht,
+
+            heatmap_legend_side = "right"
+        )
+
+        # Verify actual displayed row order
+        displayed_order <- unlist(
+
+            ComplexHeatmap::row_order(
+                ht_drawn
+            ),
+
+            use.names = FALSE
+        )
+
+        stopifnot(
+
+            identical(
+                as.integer(displayed_order),
+                seq_len(nrow(plot_mat))
+            )
+        )
+    }
+
+    # Summary
 
     if (verbose) {
-        message("")
-        message("==========================================")
-        message(" DE heatmap")
-        message("==========================================")
+
         message(
-            negative_label, ": ",
-            sum(selected_de$.Direction == negative_label), " genes"
+            "\n========== DE heatmap =========="
         )
+
         message(
-            positive_label, ": ",
-            sum(selected_de$.Direction == positive_label), " genes"
+            "Total genes: ",
+            length(genes)
         )
-        message("Total genes: ", nrow(heatmap_scaled))
-        corrected_for <- c(batch_col, batch2_col, covariate_cols)
-        corrected_for <- corrected_for[!is.na(corrected_for)]
-        if (length(corrected_for) > 0L) {
+
+        message(
+            "Initial ordering: ",
+            order_by
+        )
+
+        message(
+            "Row clustering: ",
+            cluster_rows
+        )
+
+        if (cluster_rows) {
+
             message(
-                "Visualization corrected for: ",
-                paste(corrected_for, collapse = ", ")
+                "Clustering distance: ",
+                clustering_distance
+            )
+
+            message(
+                "Clustering method: ",
+                clustering_method
             )
         }
-        if (!is.null(preserve_cols)) {
-            message("Preserved effects: ", paste(preserve_cols, collapse = ", "))
+
+        message(
+            "Row scaling: ",
+            row_scaling
+        )
+
+        message(
+            "Mean expression: ",
+            mean_expression
+        )
+
+        message(
+            "Colour limit: ",
+            round(colour_limit, 4)
+        )
+
+        message(
+            "\nGenes per Direction:"
+        )
+
+        print(
+            table(de$.Direction)
+        )
+
+        message(
+            "\nObservations per group:"
+        )
+
+        print(cell_counts)
+
+        if (length(missing_genes)) {
+
+            message(
+                "\nGenes not found in expression: ",
+                length(missing_genes)
+            )
         }
-        message("==========================================")
+
+        if (length(duplicated_genes)) {
+
+            message(
+                "Duplicated genes removed: ",
+                length(duplicated_genes)
+            )
+        }
+
+        message(
+            "================================"
+        )
     }
 
+    # Return results
+
     invisible(list(
-        heatmap = heatmap_final,
-        matrix = heatmap_scaled,
-        expression_corrected = expr_visual,
-        selected_de = selected_de,
-        metadata = column_metadata,
-        row_split = row_split,
-        labels = label_text,
-        col_fun = color_function
+        heatmap = ht,
+        plot_matrix = plot_mat,
+        group_means = mean_mat,
+        selected_de = de,
+        group_counts = cell_counts,
+        missing_genes = missing_genes,
+        col_fun = col_fun
     ))
 }
 

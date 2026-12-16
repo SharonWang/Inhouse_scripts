@@ -71,7 +71,11 @@ Analysis
 
 Plotting
 
-Review contrasts with plot_edgeR_MA(), plot_de_heatmap(), or plot_signed_manhattan(). Use VlnPlot_fc() directly on a count project and plot_bulk_violin() or plot_gene_set_heatmap() on prepared expression. Use plot_bulk_tf_heatmap() for TF activity and plot_bulk_nichenet_activity() for ligand activity. For ligand–receptor evidence, use prepare_bulk_nichenet_lr_plot_data() before its dot plot or connectivity plot.
+Review contrasts with plot_edgeR_MA(), plot_DE_heatmap(), or plot_signed_manhattan(). Use VlnPlot_fc() directly on a count project and plot_bulk_violin() or plot_gene_set_heatmap() on prepared expression. Use plot_bulk_tf_heatmap() for TF activity and plot_bulk_nichenet_activity() for ligand activity. For ligand–receptor evidence, use prepare_bulk_nichenet_lr_plot_data() before its dot plot or connectivity plot.
+
+plot_DE_heatmap() accepts either a Seurat object or an expression matrix
+and matching metadata. It shows one column per group. See README.md
+for both call styles and migration from the former plot_de_heatmap().
 
 R scRNA-seq workflow
 
