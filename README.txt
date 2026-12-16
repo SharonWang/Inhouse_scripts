@@ -6,6 +6,12 @@ R entry point: R/scRNAseq_preprocessing.R
 
 Workflow guide
 
+Limma MA plots
+
+Use plot_limma_MA() with a limma topTable or a result from
+run_scrna_limma_pairwise() or limma_voom_pairwise(). The plot shows
+AveExpr versus logFC and carries the filter summary in DE_summary.
+
 AnnData-to-R limma handoff
 
 Use export_scrna_limma_inputs() to align natural-log1p expression and raw

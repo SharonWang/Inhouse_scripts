@@ -6,6 +6,10 @@ preprocessing pipelines. All project files are maintained under
 
 ## 2026-12-16
 
+- Added R `plot_limma_MA()` for single-cell and bulk limma results, with
+  expression and significance thresholds, gene labels, and optional export.
+  Reused the MA palette and updated both READMEs.
+
 - Added Python `export_scrna_limma_inputs()` for the aligned count,
   normalized expression, and metadata handoff to R limma. Documented
   export and import in the READMEs.

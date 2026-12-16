@@ -691,6 +691,7 @@ and viridisLite in the functions that require them.
 | Bulk/pseudobulk expression visualization | `plot_bulk_violin()` | Plots selected genes from a reusable prepared normalized-expression object, with optional boxplots, sample points, and split facets. | Plot, long-format expression data, per-panel summaries, gene mapping, log2 CPM, DGEList, normalization settings, and colours. |
 | FeatureCounts expression visualization | `VlnPlot_fc()` | Draws Seurat-style sample-level violins directly from a featureCounts project. | Combined plot or list of ggplots. |
 | Differential-expression visualization | `plot_edgeR_MA()` | Plots average logCPM against logFC, with threshold-based colours and optional gene labels. | ggplot object. |
+| Differential-expression visualization | `plot_limma_MA()` | Plots limma average expression against logFC, with configurable significance, expression, and gene-label criteria. | ggplot object with summary, plotting data, labels, and thresholds. |
 | Gene-program expression heatmap | `plot_gene_set_heatmap()` | Resolves named gene sets from a reusable prepared normalized-expression object, optionally aggregates samples, and displays genes in ordered program slices. | ComplexHeatmap object, displayed and pre-scaled matrices, log2 CPM, gene mapping, missing genes, aligned metadata, row split, colour function, DGEList, and normalization settings. |
 | Differential-expression heatmap | `plot_de_heatmap()` | Selects directional DE genes and displays normalized sample-level expression with optional visualization-only batch correction and marked-gene labels. | ComplexHeatmap object, displayed matrix, corrected expression, selected DE rows, ordered metadata, row split, labels, and colour function. |
 | Differential-expression visualization | `plot_signed_manhattan()` | Displays signed adjusted-p-value significance for every tested gene across comparisons and sorting groups. | Plot, complete plotting data, selected labels, per-panel summary, colours, and cutoff metadata. |
@@ -1279,6 +1280,24 @@ VlnPlot_fc(
 Use `split.by` for a second metadata field, `group.order` for a fixed group
 order, or `combine = FALSE` to return the individual plots. Requires Seurat
 and SeuratObject with layer support. CPM and logCPM also require edgeR.
+
+### `plot_limma_MA(...)`
+
+Use with a limma `topTable()` data frame or the result of
+`run_scrna_limma_pairwise()` or `limma_voom_pairwise()`. The plot uses
+`AveExpr` on the x-axis and `logFC` on the y-axis. Positive values indicate
+higher expression in the comparison group. The optional detection threshold
+uses fractions from 0 to 1. Set `expr_cutoff = NULL` to disable the
+mean-expression threshold. Genes with finite coordinates remain visible.
+
+```r
+p <- plot_limma_MA(de, top_n = 5, label_by = "FDR")
+attr(p, "DE_summary")
+```
+
+Use `label_genes` to add specific genes, and `save` to export the figure.
+The colours default to `EDGER_MA_COLORS`. Requires ggplot2, plus ggrepel
+when gene labels are drawn.
 
 ### `plot_edgeR_MA(...)`
 

@@ -5013,6 +5013,1094 @@ plot_edgeR_MA <- function(
 }
 
 
+#' Plot average expression versus fold change for limma results
+#'
+#' @param de limma topTable data frame or a list with a `results` data frame,
+#'   such as [run_scrna_limma_pairwise()] or [limma_voom_pairwise()] output.
+#'   Requires numeric `AveExpr`, `logFC`, and `FDR` or `adj.P.Val`.
+#' @param group1,group2 Reference and comparison labels. If omitted, use the
+#'   labels from `de` when available. Positive logFC favours group2.
+#' @param title Plot title. Defaults to group2 versus group1.
+#' @param pct_expr_cutoff Minimum detection fraction in [0, 1], or NULL.
+#'   If the requested filter lacks a detection column, warn and skip it.
+#' @param expr_cutoff Minimum expression in the selected column, or NULL.
+#' @param fdr_cutoff Maximum FDR for a directional call.
+#' @param logfc_cutoff Minimum absolute log2 fold change for a directional call.
+#' @param pct_col Numeric detection-fraction column. Defaults to Max_pct, or
+#'   the larger of Pct_group1 and Pct_group2 when both are available.
+#' @param expr_col Numeric expression column. Defaults to Max_mean, the
+#'   larger group mean when available, or AveExpr.
+#' @param gene_col Gene label column. If omitted, checks known gene name
+#'   columns before falling back to row names.
+#' @param top_n Maximum automatic labels per direction. Zero disables them.
+#' @param label_genes Optional gene labels to include regardless of filters.
+#' @param label_by Rank automatic labels by absolute logFC or FDR.
+#' @param exclude_ig_labels,exclude_mt_labels,exclude_ribo_labels Whether to
+#'   exclude immunoglobulin, mitochondrial, or ribosomal genes from automatic
+#'   labels, respectively.
+#' @param color_up,color_down,color_ns Point colours for higher in group2,
+#'   higher in group1, and unclassified genes. Defaults use EDGER_MA_COLORS.
+#' @param point_size,point_alpha Point size and opacity.
+#' @param label_size Size of repelled gene labels.
+#' @param base_size,base_family Base theme font size and family.
+#' @param show_counts Include direction counts in the legend.
+#' @param show_zero_line Draw the zero fold-change line.
+#' @param show_cutoff_lines Draw fold-change cutoffs and, when applicable,
+#'   the expression cutoff if it uses the x-axis column.
+#' @param show_subtitle Display active thresholds beneath the title.
+#' @param xlim,ylim Optional coordinate ranges for visual zooming.
+#' @param save Optional output filename passed to ggplot2::ggsave().
+#' @param width,height Figure dimensions in inches when saving.
+#' @param dpi Resolution for raster export.
+#' @param verbose Print counts and report missing requested gene labels.
+#' @return A ggplot with attributes `DE_summary` (one-row filter and
+#'   direction counts), `DE_table` (plotted rows and filter flags),
+#'   `DE_labels` (labelled rows), and `DE_thresholds` (thresholds and
+#'   selected columns). Requires ggplot2 and ggrepel when drawing labels.
+#' @export
+plot_limma_MA <- function(
+    de,
+    group1 = "Group 1",
+    group2 = "Group 2",
+    title = NULL,
+
+    # DE thresholds
+    pct_expr_cutoff = NULL,
+    expr_cutoff = 0.20,
+    fdr_cutoff = 0.05,
+    logfc_cutoff = 0.10,
+
+    # Expression columns
+    pct_col = NULL,
+    expr_col = NULL,
+
+    # Gene annotation
+    gene_col = NULL,
+    top_n = 8,
+    label_genes = NULL,
+    label_by = c("logFC", "FDR"),
+
+    exclude_ig_labels = TRUE,
+    exclude_mt_labels = FALSE,
+    exclude_ribo_labels = FALSE,
+
+    # Colors
+    color_up = EDGER_MA_COLORS[["Up"]],
+    color_down = EDGER_MA_COLORS[["Down"]],
+    color_ns = EDGER_MA_COLORS[["NS"]],
+
+    # Plot appearance
+    point_size = 0.8,
+    point_alpha = 0.7,
+    label_size = 3,
+    base_size = 11,
+    base_family = "sans",
+
+    # Plot options
+    show_counts = TRUE,
+    show_zero_line = TRUE,
+    show_cutoff_lines = TRUE,
+    show_subtitle = TRUE,
+    xlim = NULL,
+    ylim = NULL,
+
+    # Save
+    save = NULL,
+    width = 7,
+    height = 5.5,
+    dpi = 300,
+
+    verbose = TRUE
+) {
+    # Check packages and parameters
+
+    if (!requireNamespace("ggplot2", quietly = TRUE)) {
+        stop("Package 'ggplot2' is required.")
+    }
+
+    label_by <- match.arg(label_by)
+
+    check_cutoff <- function(x, name, lower = 0, upper = Inf) {
+        if (is.null(x)) {
+            return(invisible(NULL))
+        }
+
+        if (
+            !is.numeric(x) ||
+            length(x) != 1L ||
+            !is.finite(x) ||
+            x < lower ||
+            x > upper
+        ) {
+            stop("Invalid ", name, ".")
+        }
+    }
+
+    check_cutoff(
+        pct_expr_cutoff,
+        "pct_expr_cutoff",
+        upper = 1
+    )
+
+    check_cutoff(
+        expr_cutoff,
+        "expr_cutoff",
+        lower = -Inf
+    )
+
+    check_cutoff(
+        fdr_cutoff,
+        "fdr_cutoff",
+        upper = 1
+    )
+
+    check_cutoff(
+        logfc_cutoff,
+        "logfc_cutoff"
+    )
+
+    if (
+        is.null(fdr_cutoff) ||
+        is.null(logfc_cutoff)
+    ) {
+        stop("fdr_cutoff and logfc_cutoff cannot be NULL.")
+    }
+
+    if (
+        length(top_n) != 1L ||
+        !is.numeric(top_n) ||
+        !is.finite(top_n) ||
+        top_n < 0 ||
+        top_n != floor(top_n)
+    ) {
+        stop("top_n must be a non-negative integer.")
+    }
+
+    # Extract limma DE results
+
+    if (is.data.frame(de)) {
+        dat <- as.data.frame(de)
+
+    } else if (
+        is.list(de) &&
+        is.data.frame(de$results)
+    ) {
+        dat <- as.data.frame(de$results)
+
+        # Retrieve comparison groups automatically
+        if (
+            missing(group1) &&
+            !is.null(de$group1)
+        ) {
+            group1 <- de$group1
+        }
+
+        if (
+            missing(group2) &&
+            !is.null(de$group2)
+        ) {
+            group2 <- de$group2
+        }
+
+    } else {
+        stop(
+            "de must be a data frame ",
+            "or a list containing $results."
+        )
+    }
+
+    if (
+        length(group1) != 1L ||
+        length(group2) != 1L ||
+        anyNA(c(group1, group2)) ||
+        identical(as.character(group1), as.character(group2))
+    ) {
+        stop("group1 and group2 must be distinct group names.")
+    }
+
+    # Validate required columns
+
+    required_columns <- c(
+        "AveExpr",
+        "logFC"
+    )
+
+    missing_columns <- setdiff(
+        required_columns,
+        colnames(dat)
+    )
+
+    if (length(missing_columns) > 0) {
+        stop(
+            "Missing columns: ",
+            paste(missing_columns, collapse = ", ")
+        )
+    }
+
+    # Automatically identify FDR column
+    fdr_col <- if ("FDR" %in% colnames(dat)) {
+        "FDR"
+
+    } else if ("adj.P.Val" %in% colnames(dat)) {
+        "adj.P.Val"
+
+    } else {
+        stop("Cannot find FDR or adj.P.Val.")
+    }
+
+    numeric_columns <- c(
+        "AveExpr",
+        "logFC",
+        fdr_col
+    )
+
+    if (!all(vapply(
+        dat[numeric_columns],
+        is.numeric,
+        logical(1)
+    ))) {
+        stop("AveExpr, logFC and FDR must be numeric.")
+    }
+
+    if (!nrow(dat)) stop("No genes are available for plotting.")
+    dat$PlotFDR <- dat[[fdr_col]]
+
+    # Identify detection-frequency column
+
+    pct_filter_applied <- FALSE
+
+    if (is.null(pct_col)) {
+        if ("Max_pct" %in% colnames(dat)) {
+            pct_col <- "Max_pct"
+
+        } else if (
+            all(
+                c("Pct_group1", "Pct_group2") %in%
+                    colnames(dat)
+            )
+        ) {
+            dat$Max_pct <- pmax(
+                dat$Pct_group1,
+                dat$Pct_group2
+            )
+
+            pct_col <- "Max_pct"
+        }
+    }
+
+    # Check whether detection filtering is requested
+    if (!is.null(pct_expr_cutoff)) {
+        if (
+            !is.null(pct_col) &&
+            pct_col %in% colnames(dat)
+        ) {
+            if (!is.numeric(dat[[pct_col]])) {
+                stop("Detection-frequency column must be numeric.")
+            }
+
+            dat$PlotPct <- dat[[pct_col]]
+
+            valid_pct <- dat$PlotPct[
+                !is.na(dat$PlotPct)
+            ]
+
+            if (length(valid_pct) == 0L) {
+                stop("Detection-frequency column contains only NA.")
+            }
+
+            if (any(
+                !is.finite(valid_pct) |
+                valid_pct < 0 |
+                valid_pct > 1
+            )) {
+                stop(
+                    "Detection frequency must be between 0 and 1."
+                )
+            }
+
+            pct_filter_applied <- TRUE
+
+        } else {
+            warning(
+                "pct_expr_cutoff was provided, but no detection ",
+                "frequency column was found. ",
+                "Detection-frequency filtering will be skipped."
+            )
+        }
+    }
+
+    # Identify average expression column
+
+    expr_filter_applied <- !is.null(expr_cutoff)
+
+    if (expr_filter_applied) {
+        if (is.null(expr_col)) {
+            if ("Max_mean" %in% colnames(dat)) {
+                expr_col <- "Max_mean"
+
+            } else if (
+                all(
+                    c("Mean_group1", "Mean_group2") %in%
+                        colnames(dat)
+                )
+            ) {
+                dat$Max_mean <- pmax(
+                    dat$Mean_group1,
+                    dat$Mean_group2
+                )
+
+                expr_col <- "Max_mean"
+
+            } else {
+                expr_col <- "AveExpr"
+            }
+        }
+
+        if (!expr_col %in% colnames(dat)) {
+            stop("Expression column not found: ", expr_col)
+        }
+
+        if (!is.numeric(dat[[expr_col]])) {
+            stop("Expression column must be numeric.")
+        }
+
+        dat$PlotExpr <- dat[[expr_col]]
+    }
+
+    # Identify gene names
+
+    if (is.null(gene_col)) {
+        gene_candidates <- intersect(
+            c(
+                "Gene",
+                "gene",
+                "Symbol",
+                "symbol",
+                "gene_name",
+                "GeneName",
+                "gene_symbol",
+                "GeneSymbol"
+            ),
+            colnames(dat)
+        )
+
+        if (length(gene_candidates) > 0) {
+            gene_col <- gene_candidates[1]
+        }
+    }
+
+    if (is.null(gene_col)) {
+        dat$GeneLabel <- rownames(dat)
+
+    } else {
+        if (!gene_col %in% colnames(dat)) {
+            stop("Gene column not found: ", gene_col)
+        }
+
+        dat$GeneLabel <- as.character(
+            dat[[gene_col]]
+        )
+    }
+
+    # Remove invalid plotting values
+
+    n_input <- nrow(dat)
+
+    dat <- dat[
+        is.finite(dat$AveExpr) &
+        is.finite(dat$logFC),
+        ,
+        drop = FALSE
+    ]
+
+    if (nrow(dat) == 0) {
+        stop("No valid genes available for plotting.")
+    }
+
+    # Apply expression criteria
+
+    # By default, all genes pass optional filters
+    dat$PassPct <- TRUE
+    dat$PassExpr <- TRUE
+
+    # Detection frequency
+    if (pct_filter_applied) {
+        dat$PassPct <- (
+            is.finite(dat$PlotPct) &
+            dat$PlotPct >= pct_expr_cutoff
+        )
+    }
+
+    # Average expression
+    if (expr_filter_applied) {
+        dat$PassExpr <- (
+            is.finite(dat$PlotExpr) &
+            dat$PlotExpr >= expr_cutoff
+        )
+    }
+
+    dat$PassExpression <- (
+        dat$PassPct &
+        dat$PassExpr
+    )
+
+    # Apply statistical criteria
+
+    dat$PassFDR <- (
+        is.finite(dat$PlotFDR) &
+        dat$PlotFDR >= 0 &
+        dat$PlotFDR <= fdr_cutoff
+    )
+
+    dat$PassLogFC <- (
+        abs(dat$logFC) >= logfc_cutoff
+    )
+
+    dat$PassSignificance <- (
+        dat$PassFDR &
+        dat$PassLogFC
+    )
+
+    dat$Significant <- (
+        dat$PassExpression &
+        dat$PassSignificance & dat$logFC != 0
+    )
+
+    # Define differential expression direction
+
+    label_down <- paste0(group1, " higher")
+    label_up <- paste0(group2, " higher")
+
+    direction_levels <- c(
+        label_down,
+        "NS",
+        label_up
+    )
+
+    dat$Direction <- "NS"
+
+    dat$Direction[
+        dat$Significant &
+        dat$logFC > 0
+    ] <- label_up
+
+    dat$Direction[
+        dat$Significant &
+        dat$logFC < 0
+    ] <- label_down
+
+    dat$Direction <- factor(
+        dat$Direction,
+        levels = direction_levels
+    )
+
+    # Summarize DE gene numbers
+
+    direction_counts <- table(dat$Direction)
+
+    n_down <- as.integer(
+        direction_counts[label_down]
+    )
+
+    n_ns <- as.integer(
+        direction_counts["NS"]
+    )
+
+    n_up <- as.integer(
+        direction_counts[label_up]
+    )
+
+    legend_labels <- direction_levels
+
+    if (show_counts) {
+        legend_labels <- paste0(
+            direction_levels,
+            " (",
+            format(
+                as.integer(direction_counts),
+                big.mark = ",",
+                trim = TRUE
+            ),
+            ")"
+        )
+    }
+
+    colors <- stats::setNames(
+        c(
+            color_down,
+            color_ns,
+            color_up
+        ),
+        direction_levels
+    )
+
+    # Plot NS genes first, then significant genes
+    dat <- dat[
+        order(dat$Direction != "NS"),
+        ,
+        drop = FALSE
+    ]
+
+    # Prepare automatic gene labels
+
+    label_candidates <- dat[
+        dat$Direction != "NS" &
+        !is.na(dat$GeneLabel) &
+        nzchar(dat$GeneLabel),
+        ,
+        drop = FALSE
+    ]
+
+    # Exclude immunoglobulin genes from automatic labels
+    if (exclude_ig_labels) {
+        label_candidates <- label_candidates[
+            !grepl(
+                "^Ig[hkli]|^Igj$|^Jchain$",
+                label_candidates$GeneLabel,
+                ignore.case = TRUE
+            ),
+            ,
+            drop = FALSE
+        ]
+    }
+
+    # Exclude mitochondrial genes from automatic labels
+    if (exclude_mt_labels) {
+        label_candidates <- label_candidates[
+            !grepl(
+                "^mt-",
+                label_candidates$GeneLabel,
+                ignore.case = TRUE
+            ),
+            ,
+            drop = FALSE
+        ]
+    }
+
+    # Exclude cytosolic ribosomal protein genes from labels
+    if (exclude_ribo_labels) {
+        label_candidates <- label_candidates[
+            !grepl(
+                "^Rp[sl][0-9]|^Rpsa$",
+                label_candidates$GeneLabel,
+                ignore.case = TRUE
+            ),
+            ,
+            drop = FALSE
+        ]
+    }
+
+    # Select top genes from each direction
+
+    label_dat <- dat[0, , drop = FALSE]
+
+    if (
+        top_n > 0 &&
+        nrow(label_candidates) > 0
+    ) {
+        top_down <- label_candidates[
+            label_candidates$Direction == label_down,
+            ,
+            drop = FALSE
+        ]
+
+        top_up <- label_candidates[
+            label_candidates$Direction == label_up,
+            ,
+            drop = FALSE
+        ]
+
+        if (label_by == "logFC") {
+            top_down <- top_down[
+                order(
+                    top_down$logFC,
+                    top_down$PlotFDR
+                ),
+                ,
+                drop = FALSE
+            ]
+
+            top_up <- top_up[
+                order(
+                    -top_up$logFC,
+                    top_up$PlotFDR
+                ),
+                ,
+                drop = FALSE
+            ]
+
+        } else if (label_by == "FDR") {
+            top_down <- top_down[
+                order(
+                    top_down$PlotFDR,
+                    -abs(top_down$logFC)
+                ),
+                ,
+                drop = FALSE
+            ]
+
+            top_up <- top_up[
+                order(
+                    top_up$PlotFDR,
+                    -abs(top_up$logFC)
+                ),
+                ,
+                drop = FALSE
+            ]
+        }
+
+        label_dat <- rbind(
+            head(top_down, top_n),
+            head(top_up, top_n)
+        )
+    }
+
+    # Add manually selected genes
+
+    if (!is.null(label_genes)) {
+        manual_labels <- dat[
+            dat$GeneLabel %in% label_genes,
+            ,
+            drop = FALSE
+        ]
+
+        label_dat <- rbind(
+            label_dat,
+            manual_labels
+        )
+
+        missing_labels <- setdiff(
+            label_genes,
+            dat$GeneLabel
+        )
+
+        if (
+            verbose &&
+            length(missing_labels) > 0
+        ) {
+            message(
+                "Requested genes not found: ",
+                paste(missing_labels, collapse = ", ")
+            )
+        }
+    }
+
+    label_dat <- label_dat[
+        !duplicated(label_dat$GeneLabel),
+        ,
+        drop = FALSE
+    ]
+
+    # Prepare title and subtitle
+
+    if (is.null(title)) {
+        title <- paste(
+            group2,
+            "vs",
+            group1
+        )
+    }
+
+    statistical_text <- paste0(
+        "FDR <= ", fdr_cutoff,
+        " | |logFC| >= ", logfc_cutoff
+    )
+
+    expression_text <- character(0)
+
+    if (pct_filter_applied) {
+        expression_text <- c(
+            expression_text,
+            paste0(
+                pct_col,
+                " >= ",
+                pct_expr_cutoff * 100,
+                "%"
+            )
+        )
+    }
+
+    if (expr_filter_applied) {
+        expression_text <- c(
+            expression_text,
+            paste0(
+                expr_col,
+                " >= ",
+                expr_cutoff
+            )
+        )
+    }
+
+    subtitle <- NULL
+
+    if (show_subtitle) {
+        subtitle <- statistical_text
+
+        if (length(expression_text) > 0) {
+            subtitle <- paste(
+                statistical_text,
+                paste(
+                    expression_text,
+                    collapse = " | "
+                ),
+                sep = "\n"
+            )
+        }
+    }
+
+    # Initialize MA plot
+
+    p <- ggplot2::ggplot(
+        dat,
+        ggplot2::aes(
+            x = AveExpr,
+            y = logFC
+        )
+    )
+
+    # Zero line
+    if (show_zero_line) {
+        p <- p +
+            ggplot2::geom_hline(
+                yintercept = 0,
+                color = "grey40",
+                linewidth = 0.4
+            )
+    }
+
+    # Add cutoff lines
+
+    if (show_cutoff_lines) {
+        # logFC thresholds
+        if (logfc_cutoff > 0) {
+            p <- p +
+                ggplot2::geom_hline(
+                    yintercept = c(
+                        -logfc_cutoff,
+                        logfc_cutoff
+                    ),
+                    linetype = "dashed",
+                    color = "grey55",
+                    linewidth = 0.35
+                )
+        }
+
+        # Only draw a vertical expression threshold
+        # when filtering is based on the x-axis variable
+        if (
+            expr_filter_applied &&
+            identical(expr_col, "AveExpr")
+        ) {
+            p <- p +
+                ggplot2::geom_vline(
+                    xintercept = expr_cutoff,
+                    linetype = "dashed",
+                    color = "grey55",
+                    linewidth = 0.35
+                )
+        }
+    }
+
+    # Add gene points
+
+    p <- p +
+        ggplot2::geom_point(
+            ggplot2::aes(
+                color = Direction
+            ),
+            size = point_size,
+            alpha = point_alpha
+        ) +
+        ggplot2::scale_color_manual(
+            values = colors,
+            breaks = direction_levels,
+            labels = legend_labels,
+            drop = FALSE
+        )
+
+    # Add gene labels
+
+    if (nrow(label_dat) > 0) {
+        if (!requireNamespace("ggrepel", quietly = TRUE)) {
+            stop("Package 'ggrepel' is required for gene labels.")
+        }
+        p <- p +
+            ggrepel::geom_text_repel(
+                data = label_dat,
+
+                ggplot2::aes(
+                    label = GeneLabel
+                ),
+
+                size = label_size,
+                color = "black",
+                fontface = "italic",
+                family = base_family,
+
+                box.padding = 0.4,
+                point.padding = 0.2,
+
+                segment.color = "grey60",
+                segment.size = 0.25,
+
+                min.segment.length = 0,
+                max.overlaps = Inf,
+
+                force = 1.5,
+                seed = 1234,
+
+                show.legend = FALSE
+            )
+    }
+
+    # Plot theme
+
+    p <- p +
+        ggplot2::labs(
+            title = title,
+            subtitle = subtitle,
+            x = "Average log2 expression",
+            y = expression(log[2] * " fold change"),
+            color = NULL
+        ) +
+        ggplot2::coord_cartesian(
+            xlim = xlim,
+            ylim = ylim
+        ) +
+        ggplot2::theme_classic(
+            base_size = base_size,
+            base_family = base_family
+        ) +
+        ggplot2::theme(
+            plot.title = ggplot2::element_text(
+                face = "bold",
+                size = base_size + 2,
+                hjust = 0.5
+            ),
+
+            plot.subtitle = ggplot2::element_text(
+                size = base_size - 2,
+                color = "grey40",
+                hjust = 0.5
+            ),
+
+            axis.title = ggplot2::element_text(
+                color = "black",
+                size = base_size
+            ),
+
+            axis.text = ggplot2::element_text(
+                color = "black",
+                size = base_size - 1
+            ),
+
+            axis.line = ggplot2::element_line(
+                color = "black",
+                linewidth = 0.5
+            ),
+
+            axis.ticks = ggplot2::element_line(
+                color = "black",
+                linewidth = 0.4
+            ),
+
+            legend.position = "top",
+
+            legend.text = ggplot2::element_text(
+                size = base_size - 2
+            ),
+
+            legend.key = ggplot2::element_blank(),
+
+            panel.grid = ggplot2::element_blank(),
+
+            plot.margin = ggplot2::margin(
+                8, 10, 8, 8
+            )
+        ) +
+        ggplot2::guides(
+            color = ggplot2::guide_legend(
+                override.aes = list(
+                    size = 3,
+                    alpha = 1
+                )
+            )
+        )
+
+    # Generate summary
+
+    summary_df <- data.frame(
+        Comparison = paste0(
+            group2,
+            "_vs_",
+            group1
+        ),
+
+        Genes_input = n_input,
+        Genes_plotted = nrow(dat),
+
+        Pass_detection = sum(dat$PassPct),
+        Pass_expression = sum(dat$PassExpr),
+
+        Pass_expression_filters = sum(
+            dat$PassExpression
+        ),
+
+        Pass_FDR = sum(dat$PassFDR),
+        Pass_logFC = sum(dat$PassLogFC),
+
+        Pass_all_filters = n_down + n_up,
+
+        Group1_higher = n_down,
+        NS = n_ns,
+        Group2_higher = n_up,
+
+        Detection_filter_applied = pct_filter_applied,
+        Expression_filter_applied = expr_filter_applied,
+
+        stringsAsFactors = FALSE
+    )
+
+    # Print summary
+
+    if (verbose) {
+        message(
+            "\n============================================"
+        )
+
+        message("Limma MA plot")
+
+        message(
+            "============================================"
+        )
+
+        message(
+            "Comparison:      ",
+            group2, " vs ", group1
+        )
+
+        message(
+            "Genes plotted:   ",
+            format(nrow(dat), big.mark = ",")
+        )
+
+        message(
+            "FDR cutoff:      ",
+            fdr_cutoff
+        )
+
+        message(
+            "logFC cutoff:    ",
+            logfc_cutoff
+        )
+
+        if (pct_filter_applied) {
+            message(
+                "Detection cutoff: ",
+                pct_expr_cutoff * 100,
+                "% (", pct_col, ")"
+            )
+
+        } else {
+            message(
+                "Detection cutoff: Not applied"
+            )
+        }
+
+        if (expr_filter_applied) {
+            message(
+                "Expression cutoff: ",
+                expr_cutoff,
+                " (", expr_col, ")"
+            )
+
+        } else {
+            message(
+                "Expression cutoff: Not applied"
+            )
+        }
+
+        message("")
+
+        message(
+            "Genes passing expression filters: ",
+            sum(dat$PassExpression)
+        )
+
+        message(
+            "Genes passing statistical filters: ",
+            sum(dat$PassSignificance)
+        )
+
+        message(
+            "Genes passing all filters: ",
+            n_down + n_up
+        )
+
+        message("")
+
+        message(label_down, ": ", n_down)
+        message("NS: ", n_ns)
+        message(label_up, ": ", n_up)
+
+        message("")
+
+        message(
+            "Genes labeled: ",
+            nrow(label_dat)
+        )
+
+        message(
+            "============================================\n"
+        )
+    }
+
+    # Save plot
+
+    if (!is.null(save)) {
+        dir.create(
+            dirname(save),
+            recursive = TRUE,
+            showWarnings = FALSE
+        )
+
+        ggplot2::ggsave(
+            filename = save,
+            plot = p,
+            width = width,
+            height = height,
+            units = "in",
+            dpi = dpi,
+            bg = "white"
+        )
+    }
+
+    # Attach additional information to ggplot object
+
+    attr(p, "DE_summary") <- summary_df
+
+    attr(p, "DE_table") <- dat
+
+    attr(p, "DE_labels") <- label_dat
+
+    attr(p, "DE_thresholds") <- list(
+        pct_expr_cutoff = pct_expr_cutoff,
+        expr_cutoff = expr_cutoff,
+        fdr_cutoff = fdr_cutoff,
+        logfc_cutoff = logfc_cutoff,
+
+        pct_col = pct_col,
+        expr_col = expr_col,
+
+        pct_filter_applied = pct_filter_applied,
+        expr_filter_applied = expr_filter_applied
+    )
+
+    return(p)
+}
+
+
+
 #' Plot a principal-component analysis of bulk or pseudobulk RNA-seq samples
 #'
 #' Prepare a validated featureCounts project for exploratory sample-level PCA,
