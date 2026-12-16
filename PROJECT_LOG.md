@@ -6,6 +6,10 @@ preprocessing pipelines. All project files are maintained under
 
 ## 2026-12-16
 
+- Added Python pseudobulk count aggregation and Matrix Market export.
+- Added the R bundle reader and grouped raw count summaries, and documented
+  the Python-to-R handoff in both READMEs.
+
 - Added `run_scrna_limma_pairwise()` with matched-study selection,
   exploratory cell-level limma, and replicate-level pseudobulk limma-voom.
 - Documented the inputs and outputs and added the helper to both README

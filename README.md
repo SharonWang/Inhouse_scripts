@@ -240,6 +240,42 @@ not implement EmptyDrops-style testing, doublet detection, or complete
 dataset-specific QC. Inspect count distributions and select QC thresholds for
 each study rather than treating the default as universally appropriate.
 
+### Python-to-R pseudobulk workflow
+
+```text
+QC-filtered, annotated cells → sum raw counts per replicate and cell type
+  → pseudobulk QC → Matrix Market bundle → import into R
+    ├─ per-cell-type, replicate-level edgeR or limma-voom
+    └─ optional grouped count summaries for descriptive use
+```
+
+```python
+from Python.scRNAseq_preprocessing import (
+    aggregate_pseudobulk_counts,
+    export_pseudobulk_counts,
+)
+
+pb = aggregate_pseudobulk_counts(
+    adata,
+    sample_col=["Study", "Sample"],
+    groupby="CellType",
+    metadata_cols=["Diet"],
+    layer="counts",
+    min_cells=20,
+)
+files = export_pseudobulk_counts(pb, "outputs/pseudobulk")
+```
+
+`aggregate_pseudobulk_counts()` returns a sparse sample-by-gene AnnData
+with cell totals, library sizes, and QC for retained and excluded groups.
+Use verified biological replicate IDs. The count layer must contain raw
+integers, and carried metadata such as diet must be constant within each
+group. Use `save="pseudobulk.h5ad"` to save the result in Python.
+
+`export_pseudobulk_counts()` returns paths to the integer genes-by-samples
+`counts.mtx`, ordered sample `metadata.tsv`, ordered feature `genes.tsv`,
+and optional `Pseudobulk_QC.csv`. Use a fresh output folder.
+
 ### Gene matching
 
 #### `match_genes_to_adata(gene_list, adata)`
@@ -870,6 +906,24 @@ to the mapped background universe before enrichment; the conversion summary
 reports mapped, eligible, and out-of-universe counts. In the heatmap, zero
 means that a group-term combination was absent from the supplied significant
 results rather than that it was tested with an exact adjusted p-value of one.
+
+### Import and summarize Python pseudobulk in R
+
+```r
+dat <- read_pseudobulk_project("outputs/pseudobulk")
+subtype <- subset_featurecounts_project(dat, CellType == "pATM", make_dge = FALSE)
+de <- limma_voom_pairwise(subtype, "Diet", "NCD", "HFD")
+
+summary <- aggregate_raw_counts(dat, c("Study", "CellType"), method = "mean")
+```
+
+`read_pseudobulk_project()` uses Matrix to read the bundle and returns a
+dense gene-by-sample count matrix, aligned metadata and gene annotations,
+and optional QC. Keep the files together and in their exported order.
+`aggregate_raw_counts()` returns grouped counts, aligned group metadata,
+the original gene annotations, and the aggregation method. Use means for
+descriptive summaries. Keep independent replicate columns for differential
+expression and use covariates appropriate to the study design.
 
 ### `read_featurecounts_project(...)`
 

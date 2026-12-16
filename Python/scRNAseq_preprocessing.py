@@ -31,8 +31,10 @@ __all__ = [
     "AT2_AGE_GROUP_COLORS",
     "MHCII_GROUP_COLORS",
     "WT_CKO_COLORS",
+    "aggregate_pseudobulk_counts",
     "cluster_expression_summary",
     "convert_genes_to_features",
+    "export_pseudobulk_counts",
     "get_scanpy_de_table",
     "match_genes_to_adata",
     "ordmag_filter",
@@ -402,6 +404,697 @@ def ordmag_filter(
     print(f"Called cells: {keep.sum():,}")
 
     return keep, threshold, total_umi
+
+
+# =============================================================================
+# Pseudobulk aggregation and cross-language export
+# =============================================================================
+
+
+def _pseudobulk_integer_counts(matrix: Any) -> sparse.csr_matrix:
+    """Validate raw counts and convert to CSR with safe int64 sums."""
+    if matrix is None:
+        raise ValueError("A raw count matrix is required")
+    source = matrix.tocoo() if sparse.issparse(matrix) else np.asarray(matrix)
+    values = source.data if sparse.issparse(source) else source
+    if (
+        values.dtype.kind not in "iuf"
+        or not np.isfinite(values).all()
+        or np.any(values < 0)
+        or (values.dtype.kind == "f" and not np.equal(values, np.floor(values)).all())
+    ):
+        raise ValueError("Raw counts must be finite non-negative integers")
+    if np.sum(values, dtype=np.float64) >= 2**63:
+        raise ValueError("Total count exceeds the supported int64 range")
+    return sparse.csr_matrix(source.astype(np.int64))
+
+
+
+
+
+def aggregate_pseudobulk_counts(
+    adata: AnnData,
+    sample_col: str | Iterable[str] = "Sample",
+    groupby: str | Iterable[str] = "CellType",
+    metadata_cols: Iterable[str] | None = None,
+    layer: str | None = "counts",
+    use_raw: bool = False,
+    min_cells: int = 20,
+    save: str | Path | None = None,
+    verbose: bool = True,
+) -> AnnData:
+    """Aggregate single-cell raw counts into pseudobulk samples.
+
+    Raw counts are summed independently for each observed combination
+    of biological sample identifiers and cell population annotations.
+
+    Parameters
+    ----------
+    adata : anndata.AnnData
+        Input AnnData containing cells in rows and genes in columns.
+        The input object is not modified.
+
+    sample_col : str or iterable of str, default="Sample"
+        Column(s) in adata.obs identifying biological replicates.
+        Multiple columns can be supplied when sample identifiers
+        are reused across studies or experimental batches.
+
+    groupby : str or iterable of str, default="CellType"
+        Additional metadata columns defining cell populations.
+        Use an empty tuple to aggregate by biological sample only.
+
+    metadata_cols : iterable of str or None
+        Additional metadata columns retained in pseudobulk obs.
+        Each column must be constant within each aggregation group.
+
+    layer : str or None, default="counts"
+        Layer containing raw integer counts.
+        If None, use adata.X unless use_raw=True.
+
+    use_raw : bool, default=False
+        Use adata.raw.X and adata.raw.var.
+        Requires layer=None. The raw representation must contain
+        unnormalized integer counts.
+
+    min_cells : int, default=20
+        Minimum number of cells required per pseudobulk sample.
+
+    save : str, pathlib.Path or None
+        Optional output path for the pseudobulk h5ad file.
+
+    verbose : bool, default=True
+        Print aggregation and quality-control summaries.
+
+    Returns
+    -------
+    anndata.AnnData
+        Pseudobulk AnnData containing:
+
+        X
+            Sparse integer count matrix (samples x genes).
+        obs
+            Pseudobulk sample metadata and QC metrics.
+        var
+            Original gene annotations.
+        uns["pseudobulk_qc"]
+            QC summary including excluded aggregation groups.
+        uns["pseudobulk_settings"]
+            Aggregation parameters and count source.
+
+    Raises
+    ------
+    KeyError
+        If requested metadata columns or count layers are absent.
+    ValueError
+        If metadata contain missing values, metadata are inconsistent,
+        counts are invalid, or no pseudobulk samples pass QC.
+
+    Notes
+    -----
+    Counts are summed, not averaged. Normalization should be performed
+    after aggregation using sample-level methods such as edgeR TMM.
+
+    Groups below min_cells or with zero total counts are excluded.
+
+    The biological sample identifier must represent an independent
+    biological replicate, not an individual cell or sequencing lane.
+    """
+
+    from anndata import AnnData
+
+    # Validate parameters
+
+    def _as_column_list(value, parameter_name):
+
+        if value is None:
+            return []
+
+        if isinstance(value, str):
+            value = [value]
+        else:
+            value = list(value)
+
+        if any(
+            not isinstance(x, str) or not x.strip()
+            for x in value
+        ):
+            raise ValueError(
+                f"{parameter_name} must contain non-empty column names"
+            )
+
+        if len(value) != len(set(value)):
+            raise ValueError(
+                f"{parameter_name} contains duplicated columns"
+            )
+
+        return value
+
+    sample_cols = _as_column_list(
+        sample_col,
+        "sample_col",
+    )
+
+    group_cols = _as_column_list(
+        groupby,
+        "groupby",
+    )
+
+    metadata_cols = _as_column_list(
+        metadata_cols,
+        "metadata_cols",
+    )
+
+    if not sample_cols:
+        raise ValueError(
+            "At least one biological sample column is required"
+        )
+
+    if (
+        isinstance(min_cells, bool)
+        or not isinstance(min_cells, Integral)
+        or min_cells < 1
+    ):
+        raise ValueError(
+            "min_cells must be a positive integer"
+        )
+
+    if use_raw and layer is not None:
+        raise ValueError(
+            "use_raw=True requires layer=None"
+        )
+
+    if adata.n_obs == 0 or adata.n_vars == 0:
+        raise ValueError("adata is empty")
+
+    if adata.isbacked:
+        raise ValueError(
+            "Backed AnnData is not supported. "
+            "Load into memory using adata.to_memory() first."
+        )
+
+    if not adata.obs_names.is_unique:
+        raise ValueError(
+            "adata.obs_names must be unique"
+        )
+
+    # Prepare metadata
+
+    aggregation_cols = list(
+        dict.fromkeys(
+            sample_cols + group_cols
+        )
+    )
+
+    metadata_cols = [
+        col for col in metadata_cols
+        if col not in aggregation_cols
+    ]
+
+    required_cols = (
+        aggregation_cols + metadata_cols
+    )
+
+    if not adata.obs.columns.is_unique:
+        raise ValueError("adata.obs column names must be unique")
+
+    missing_cols = [
+        col for col in required_cols
+        if col not in adata.obs.columns
+    ]
+
+    if missing_cols:
+        raise KeyError(
+            "Missing adata.obs columns: "
+            + ", ".join(missing_cols)
+        )
+
+    reserved_cols = {
+        "PseudobulkID",
+        "n_cells",
+        "total_counts",
+        "n_genes_detected",
+        "retained",
+        "exclusion_reason",
+    }
+
+    conflicting_cols = (
+        set(required_cols) & reserved_cols
+    )
+
+    if conflicting_cols:
+        raise ValueError(
+            "Metadata columns conflict with output columns: "
+            + ", ".join(sorted(conflicting_cols))
+        )
+
+    metadata = adata.obs[
+        required_cols
+    ].copy()
+
+    if metadata.isna().any().any():
+
+        missing_summary = (
+            metadata.isna().sum()
+        )
+
+        missing_summary = missing_summary[
+            missing_summary > 0
+        ]
+
+        raise ValueError(
+            "Metadata contain missing values:\n"
+            + missing_summary.to_string()
+        )
+
+    for col in aggregation_cols:
+
+        metadata[col] = (
+            metadata[col]
+            .astype(str)
+            .str.strip()
+        )
+
+        if metadata[col].eq("").any():
+            raise ValueError(
+                f"Metadata column {col!r} contains blank values"
+            )
+
+    # Extract raw count matrix
+
+    if use_raw:
+
+        if adata.raw is None:
+            raise ValueError(
+                "use_raw=True, but adata.raw is unavailable"
+            )
+
+        counts = adata.raw.X
+        gene_metadata = adata.raw.var.copy()
+
+        count_source = "adata.raw.X"
+
+    elif layer is not None:
+
+        if layer not in adata.layers:
+            raise KeyError(
+                f"Layer not found: {layer!r}"
+            )
+
+        counts = adata.layers[layer]
+        gene_metadata = adata.var.copy()
+
+        count_source = f"adata.layers[{layer!r}]"
+
+    else:
+
+        counts = adata.X
+        gene_metadata = adata.var.copy()
+
+        count_source = "adata.X"
+
+    if not gene_metadata.index.is_unique:
+        raise ValueError(
+            "Gene identifiers must be unique"
+        )
+
+    if counts is None or counts.shape != (
+        adata.n_obs,
+        len(gene_metadata),
+    ):
+        raise ValueError(
+            "Count matrix dimensions do not match metadata"
+        )
+
+    # Validate raw counts
+
+    counts = _pseudobulk_integer_counts(counts)
+
+    # Define pseudobulk aggregation groups
+
+    group_codes = (
+        metadata.groupby(
+            aggregation_cols,
+            observed=True,
+            sort=False,
+        )
+        .ngroup()
+        .to_numpy(dtype=np.int64)
+    )
+
+    grouped_metadata = metadata.groupby(
+        group_codes,
+        sort=True,
+    )
+
+    # Additional metadata must be constant within each group
+
+    if metadata_cols:
+
+        metadata_consistency = (
+            grouped_metadata[metadata_cols]
+            .nunique(dropna=False)
+        )
+
+        conflicts = metadata_consistency.gt(1)
+
+        if conflicts.any().any():
+
+            conflicting_cols = (
+                conflicts.columns[
+                    conflicts.any(axis=0)
+                ].tolist()
+            )
+
+            raise ValueError(
+                "Metadata are inconsistent within pseudobulk "
+                "aggregation groups: "
+                + ", ".join(conflicting_cols)
+                + ". Check sample identifiers or include "
+                "the relevant columns in the aggregation groups."
+            )
+
+    pb_metadata = grouped_metadata.first()
+
+    pb_metadata["n_cells"] = (
+        grouped_metadata.size().astype(int)
+    )
+
+    n_groups = len(pb_metadata)
+
+    # Aggregate raw counts using sparse matrix multiplication
+
+    # Membership matrix: pseudobulk groups x cells
+
+    membership = sparse.csr_matrix(
+
+        (
+            np.ones(
+                adata.n_obs,
+                dtype=np.int64,
+            ),
+
+            (
+                group_codes,
+                np.arange(adata.n_obs),
+            ),
+        ),
+
+        shape=(
+            n_groups,
+            adata.n_obs,
+        ),
+    )
+
+    # (groups x cells) @ (cells x genes)
+    # = groups x genes
+
+    pb_counts = (
+        membership @ counts
+    ).tocsr()
+
+    pb_counts.eliminate_zeros()
+
+    # Calculate pseudobulk QC metrics
+
+    pb_metadata["total_counts"] = np.asarray(
+        pb_counts.sum(axis=1)
+    ).ravel()
+
+    pb_metadata["n_genes_detected"] = (
+        pb_counts.getnnz(axis=1)
+    )
+
+    pb_metadata.index = pd.Index(
+
+        [
+            f"PB_{i + 1:05d}"
+            for i in range(n_groups)
+        ],
+
+        name="PseudobulkID",
+    )
+
+    sufficient_cells = (
+        pb_metadata["n_cells"] >= min_cells
+    )
+
+    nonzero_counts = (
+        pb_metadata["total_counts"] > 0
+    )
+
+    keep = (
+        sufficient_cells & nonzero_counts
+    )
+
+    pb_metadata["retained"] = keep
+
+    pb_metadata["exclusion_reason"] = np.select(
+
+        [
+            ~sufficient_cells & ~nonzero_counts,
+            ~sufficient_cells,
+            ~nonzero_counts,
+        ],
+
+        [
+            "Low cell number and zero counts",
+            "Low cell number",
+            "Zero counts",
+        ],
+
+        default="Retained",
+    )
+
+    qc_summary = pb_metadata.copy()
+
+    if not keep.any():
+
+        raise ValueError(
+            "No pseudobulk samples passed QC. "
+            f"Check min_cells={min_cells} and count availability."
+        )
+
+    # Construct pseudobulk AnnData
+
+    pb = AnnData(
+
+        X=pb_counts[
+            keep.to_numpy(),
+            :
+        ].copy(),
+
+        obs=pb_metadata.loc[
+            keep
+        ].drop(
+            columns=[
+                "retained",
+                "exclusion_reason",
+            ]
+        ).copy(),
+
+        var=gene_metadata.copy(),
+    )
+
+    pb.uns["pseudobulk_qc"] = (
+        qc_summary
+    )
+
+    pb.uns["pseudobulk_settings"] = {
+
+        "sample_cols": sample_cols,
+
+        "group_cols": group_cols,
+
+        "metadata_cols": metadata_cols,
+
+        "aggregation_cols": aggregation_cols,
+
+        "count_source": count_source,
+
+        "aggregation_method": "sum",
+
+        "min_cells": int(min_cells),
+
+        "n_input_cells": int(adata.n_obs),
+
+        "n_input_genes": int(len(gene_metadata)),
+
+        "n_groups_before_qc": int(n_groups),
+
+        "n_groups_after_qc": int(pb.n_obs),
+    }
+
+    # Report aggregation summary
+
+    if verbose:
+
+        print("\n" + "=" * 70)
+        print("Pseudobulk count aggregation")
+        print("=" * 70)
+
+        print(f"Count source: {count_source}")
+
+        print(
+            "Aggregation columns:",
+            " + ".join(aggregation_cols),
+        )
+
+        print(f"Input cells: {adata.n_obs:,}")
+
+        print(f"Input genes: {len(gene_metadata):,}")
+
+        print(f"Minimum cells per sample: {min_cells}")
+
+        print(f"Groups before QC: {n_groups:,}")
+
+        print(f"Groups after QC: {pb.n_obs:,}")
+
+        print(
+            f"Excluded groups: "
+            f"{n_groups - pb.n_obs:,}"
+        )
+
+        print(
+            f"Retained cells: "
+            f"{pb.obs['n_cells'].sum():,}"
+        )
+
+        print(
+            f"Pseudobulk matrix: "
+            f"{pb.n_obs:,} samples x "
+            f"{pb.n_vars:,} genes"
+        )
+
+        print("\nPseudobulk QC:")
+
+        print(
+            qc_summary["exclusion_reason"]
+            .value_counts()
+            .to_string()
+        )
+
+        if group_cols:
+
+            group_summary = (
+
+                pb.obs.groupby(
+                    group_cols,
+                    observed=True,
+                    sort=False,
+                )
+
+                .agg(
+                    n_samples=("n_cells", "size"),
+                    total_cells=("n_cells", "sum"),
+                    min_cells=("n_cells", "min"),
+                    median_cells=("n_cells", "median"),
+                    max_cells=("n_cells", "max"),
+                )
+            )
+
+            print("\nCell population summary:")
+
+            print(
+                group_summary.to_string()
+            )
+
+    # Optionally save pseudobulk AnnData
+
+    if save is not None:
+
+        save = Path(save)
+
+        save.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        pb.write_h5ad(save)
+
+        if verbose:
+            print(f"\nSaved: {save}")
+
+    return pb
+
+
+
+def export_pseudobulk_counts(
+    pb: AnnData,
+    outdir: str | Path,
+    verbose: bool = True,
+) -> dict[str, Path]:
+    """Export a pseudobulk AnnData bundle for read_pseudobulk_project() in R.
+
+    Parameters
+    ----------
+    pb : anndata.AnnData
+        Pseudobulk object with unnormalized integer counts in X, samples in
+        rows, genes in columns, and unique non-blank sample and feature IDs.
+        Every sample must have a positive library size. Optional
+        uns["pseudobulk_qc"] must be a pandas DataFrame.
+    outdir : str or pathlib.Path
+        Output directory, created if absent. Existing bundle files are
+        protected. Use a new folder for each export.
+    verbose : bool, default=True
+        Print matrix dimensions and output paths.
+
+    Returns
+    -------
+    dict[str, pathlib.Path]
+        Paths keyed by "counts", "metadata", "genes", and optionally "qc".
+        Counts are written as a genes-by-samples integer Matrix Market file.
+        Metadata and gene tables are written in the corresponding axis order.
+    """
+    from scipy.io import mmwrite
+
+    if pb.isbacked or not pb.n_obs or not pb.n_vars:
+        raise ValueError("Provide a non-empty in-memory pseudobulk AnnData")
+    for names in (pb.obs_names, pb.var_names):
+        if not names.is_unique or names.hasnans or any(not str(x).strip() for x in names):
+            raise ValueError("Sample and feature identifiers must be unique and non-blank")
+    if (not pb.obs.columns.is_unique or not pb.var.columns.is_unique
+            or "PseudobulkID" in pb.obs or "FeatureID" in pb.var):
+        raise ValueError("Annotation columns must be unique and avoid reserved export IDs")
+
+    counts = _pseudobulk_integer_counts(pb.X)
+    if np.any(np.asarray(counts.sum(axis=1)).ravel() == 0):
+        raise ValueError("One or more pseudobulk samples contain zero counts")
+
+    genes = pb.var.copy()
+    for column in ("gene_id", "gene_name"):
+        if column not in genes:
+            genes[column] = pb.var_names.to_numpy()
+    qc = pb.uns.get("pseudobulk_qc")
+    if qc is not None and not isinstance(qc, pd.DataFrame):
+        raise TypeError("pb.uns['pseudobulk_qc'] must be a pandas DataFrame")
+
+    outdir = Path(outdir)
+    files = {
+        "counts": outdir / "counts.mtx",
+        "metadata": outdir / "metadata.tsv",
+        "genes": outdir / "genes.tsv",
+    }
+    qc_path = outdir / "Pseudobulk_QC.csv"
+    for path in (*files.values(), qc_path):
+        if path.exists():
+            raise FileExistsError(f"Bundle output already exists: {path}")
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    # Matrix Market carries dimensions but no identifiers. Both tables must
+    # retain their original AnnData axis order for the R reader.
+    mmwrite(str(files["counts"]), counts.T.tocoo(), field="integer", symmetry="general")
+    pb.obs.to_csv(files["metadata"], sep="\t", index_label="PseudobulkID")
+    genes.to_csv(files["genes"], sep="\t", index_label="FeatureID")
+    if qc is not None:
+        qc.to_csv(qc_path)
+        files["qc"] = qc_path
+
+    if verbose:
+        print(f"Exported {pb.n_obs:,} samples and {pb.n_vars:,} genes to {outdir}")
+        for name, path in files.items():
+            print(f"{name}: {path}")
+    return files
+
 
 
 # =============================================================================

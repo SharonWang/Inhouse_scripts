@@ -2435,6 +2435,189 @@ subset_featurecounts_project <- function(
 }
 
 
+#' Read a pseudobulk bundle exported from Python
+#'
+#' @param indir Directory containing `counts.mtx`, `metadata.tsv`, and
+#'   `genes.tsv`. The optional `Pseudobulk_QC.csv` records groups excluded
+#'   during aggregation as well as those retained.
+#' @param verbose Whether to print dimensions, counts and metadata columns.
+#' @return List with a dense numeric gene-by-sample `counts` matrix, aligned
+#'   `metadata` and `genes` data frames, and `pseudobulk_qc` (NULL when absent).
+#' @details Matrix Market does not carry axis names. The exported TSV order
+#'   defines the matrix axes. Keep the three files together and preserve
+#'   row order. Dense output matches the bulk pipeline's count interface.
+#' @export
+
+
+
+#' Read a pseudobulk bundle exported from Python
+#'
+#' @param indir Directory containing `counts.mtx`, `metadata.tsv`, and
+#'   `genes.tsv`. May also contain `Pseudobulk_QC.csv`.
+#' @param verbose Whether to report dimensions and the total count.
+#' @return List with dense gene-by-sample `counts`, aligned sample
+#'   `metadata` and `genes` data frames, and optional `pseudobulk_qc`.
+#' @details Matrix Market carries no axis labels. Preserve the original
+#'   exported order of both annotation tables. Requires Matrix.
+#' @export
+read_pseudobulk_project <- function(indir, verbose = TRUE) {
+    if (!requireNamespace("Matrix", quietly = TRUE)) {
+        stop("Package 'Matrix' is required.")
+    }
+    files <- file.path(indir, c("counts.mtx", "metadata.tsv", "genes.tsv"))
+    missing <- files[!file.exists(files)]
+    if (length(missing)) stop("Missing bundle files: ", paste(missing, collapse = ", "))
+
+    read_axis <- function(path, id_col, extra_char = character()) {
+        header <- names(utils::read.delim(path, nrows = 0L, check.names = FALSE,
+                                          fileEncoding = "UTF-8"))
+        if (!length(header) || header[1L] != id_col || anyDuplicated(header)) {
+            stop("Invalid or duplicate column headers in ", path)
+        }
+        character_cols <- intersect(header, c(id_col, extra_char))
+        classes <- stats::setNames(rep("character", length(character_cols)), character_cols)
+        tab <- utils::read.delim(
+            path, check.names = FALSE, colClasses = classes, na.strings = "",
+            fileEncoding = "UTF-8", quote = "\"", comment.char = ""
+        )
+        ids <- tab[[id_col]]
+        if (anyNA(ids) || any(!nzchar(trimws(ids))) || anyDuplicated(ids)) {
+            stop("Missing, blank or duplicate identifiers in ", path)
+        }
+        tab[[id_col]] <- NULL
+        rownames(tab) <- ids
+        tab
+    }
+
+    counts <- as.matrix(Matrix::readMM(files[1L]))
+    metadata <- read_axis(files[2L], "PseudobulkID")
+    genes <- read_axis(files[3L], "FeatureID", c("gene_id", "gene_name"))
+    if (!nrow(counts) || !ncol(counts) ||
+        !identical(dim(counts), c(nrow(genes), nrow(metadata)))) {
+        stop("Count dimensions do not match the gene and sample tables.")
+    }
+    dimnames(counts) <- list(rownames(genes), rownames(metadata))
+    if (any(!is.finite(counts)) || any(counts < 0) || any(counts != floor(counts))) {
+        stop("Counts must be finite non-negative integers.")
+    }
+    library_sizes <- colSums(counts)
+    if (any(library_sizes == 0)) stop("A sample has zero total counts.")
+    if ("total_counts" %in% names(metadata)) {
+        recorded <- suppressWarnings(as.numeric(metadata$total_counts))
+        if (any(!is.finite(recorded)) || any(library_sizes != recorded)) {
+            stop("Library sizes do not match sample metadata.")
+        }
+    }
+    qc_path <- file.path(indir, "Pseudobulk_QC.csv")
+    qc <- if (file.exists(qc_path)) {
+        utils::read.csv(qc_path, row.names = 1L, check.names = FALSE,
+                        fileEncoding = "UTF-8")
+    } else {
+        NULL
+    }
+    if (verbose) {
+        message("Read ", nrow(counts), " genes and ", ncol(counts),
+                " samples (", sum(library_sizes), " total counts).")
+    }
+    list(counts = counts, metadata = metadata, genes = genes, pseudobulk_qc = qc)
+}
+
+
+
+#' Summarize raw counts across metadata-defined sample groups
+#'
+#' @param dat Project list with gene-by-sample `counts`, sample `metadata`
+#'   with row names in count-column order, and optional `genes` annotations.
+#' @param group_cols Distinct metadata column names defining grouping tuples.
+#'   Groups appear in order of first occurrence.
+#' @param method `"mean"` (default) for per-gene means or `"sum"` for totals.
+#' @param verbose Whether to print the aggregation dimensions and metadata.
+#' @return List with the aggregated `counts` matrix, aligned `metadata`,
+#'   original `genes`, and `aggregation_method`. Metadata record
+#'   `n_samples`, `total_counts`, and total and mean contributing cells
+#'   when `n_cells` is supplied.
+#' @details Group means are descriptive values. For count-based differential
+#'   expression retain separate independent biological replicates.
+#' @export
+aggregate_raw_counts <- function(
+    dat,
+    group_cols = c("Study", "CellType"),
+    method = c("mean", "sum"),
+    verbose = TRUE
+) {
+    method <- match.arg(method)
+    counts <- dat$counts
+    metadata <- as.data.frame(dat$metadata)
+    if (length(dim(counts)) != 2L || !nrow(counts) || !ncol(counts) ||
+        is.null(colnames(counts)) || anyDuplicated(colnames(counts)) ||
+        !identical(colnames(counts), rownames(metadata))) {
+        stop("Provide a non-empty count matrix aligned to sample metadata.")
+    }
+    if (!is.character(group_cols) || !length(group_cols) || anyNA(group_cols) ||
+        anyDuplicated(group_cols) || !all(group_cols %in% names(metadata))) {
+        stop("group_cols must name distinct metadata columns.")
+    }
+    if (any(group_cols %in% c("n_samples", "total_counts", "n_cells", "mean_n_cells"))) {
+        stop("Grouping columns must not use reserved summary names.")
+    }
+    keys <- metadata[, group_cols, drop = FALSE]
+    if (anyNA(keys) || any(vapply(keys, function(x) any(!nzchar(trimws(x))), logical(1)))) {
+        stop("Grouping columns contain missing or blank values.")
+    }
+    is_sparse <- inherits(counts, "sparseMatrix")
+    values <- if (is_sparse && "x" %in% methods::slotNames(counts)) {
+        counts@x
+    } else {
+        counts
+    }
+    if (any(!is.finite(values)) || any(values < 0)) {
+        stop("Counts must be finite and non-negative.")
+    }
+    if ("n_cells" %in% names(metadata) &&
+        (!is.numeric(metadata$n_cells) || any(!is.finite(metadata$n_cells)) ||
+         any(metadata$n_cells < 0))) {
+        stop("n_cells must contain finite non-negative values.")
+    }
+
+    # Build labels from distinct tuples and detect ambiguous combinations
+    # such as c("a_b", "c") and c("a", "b_c") before aggregating.
+    labels <- do.call(paste, c(unname(as.list(keys)), sep = "_"))
+    first <- !duplicated(keys)
+    group_levels <- labels[first]
+    if (anyDuplicated(group_levels)) {
+        stop("Grouping values produce ambiguous underscore-joined labels.")
+    }
+    indices <- split(seq_along(labels), factor(labels, levels = group_levels))
+    counts_agg <- do.call(cbind, lapply(indices, function(idx) {
+        mat <- counts[, idx, drop = FALSE]
+        if (is_sparse) {
+            totals <- Matrix::rowSums(mat)
+        } else {
+            totals <- rowSums(mat)
+        }
+        if (method == "mean") totals / length(idx) else totals
+    }))
+    dimnames(counts_agg) <- list(rownames(counts), group_levels)
+
+    metadata_agg <- keys[first, , drop = FALSE]
+    rownames(metadata_agg) <- group_levels
+    metadata_agg$n_samples <- lengths(indices)
+    if ("n_cells" %in% names(metadata)) {
+        metadata_agg$n_cells <- vapply(indices, function(idx) sum(metadata$n_cells[idx]), numeric(1))
+        metadata_agg$mean_n_cells <- metadata_agg$n_cells / metadata_agg$n_samples
+    }
+    metadata_agg$total_counts <- colSums(counts_agg)
+    if (verbose) {
+        message("Aggregation method: ", method, ". Samples: ", ncol(counts),
+                " input, ", ncol(counts_agg), " grouped.")
+        print(metadata_agg)
+    }
+    list(counts = counts_agg, metadata = metadata_agg, genes = dat$genes,
+         aggregation_method = method)
+}
+
+
+
 # =============================================================================
 # Shared bulk/pseudobulk expression preparation
 # =============================================================================

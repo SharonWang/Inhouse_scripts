@@ -6,6 +6,17 @@ R entry point: R/scRNAseq_preprocessing.R
 
 Workflow guide
 
+Python-to-R pseudobulk handoff
+
+QC-filtered cells → aggregate_pseudobulk_counts() → export_pseudobulk_counts()
+  → read_pseudobulk_project() → replicate-level R analysis by cell population
+
+Aggregate raw counts by independent biological replicate and cell type.
+Use a fresh export folder and keep the Matrix Market and annotation files
+together in their exported order. In R, use aggregate_raw_counts() for
+group means or totals and keep independent replicates for DE. README.md
+includes the full Python and R examples.
+
 Python scRNA-seq workflow
 
 10X files → import and align metadata → cell calling and per-sample QC
