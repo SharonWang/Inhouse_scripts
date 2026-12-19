@@ -688,7 +688,7 @@ and viridisLite in the functions that require them.
 | Differential-expression collection | `collect_edgeR_pairwise()` | Combines named edgeR pairwise results with analysis, sorting, contrast, provenance, and signed-significance fields. | One row-bound data frame retaining all result and annotation columns. |
 | Bulk/pseudobulk visualization | `plot_bulk_pca()` | Filters and normalizes sample-level counts, selects variable genes, calculates PCA, and builds a configurable publication-style sample plot. | Plot, PCA fit and scores, log2 CPM, selected genes, variance summaries, DGEList, and palettes. |
 | Bulk/pseudobulk quality-control visualization | `plot_bulk_qc()` | Calculates count-matrix library sizes and plots selected sample-level read, assignment, and library metrics in faceted panels. | Combined patchwork figure, individual metric plots, plotting metadata, and colour mapping. |
-| Bulk/pseudobulk expression visualization | `plot_bulk_violin()` | Plots selected genes from a reusable prepared normalized-expression object, with optional boxplots, sample points, and split facets. | Plot, long-format expression data, per-panel summaries, gene mapping, log2 CPM, DGEList, normalization settings, and colours. |
+| Bulk/pseudobulk expression visualization | `plot_bulk_violin()` | Plots prepared log2-CPM with dodged or faceted splits, optional replicate averaging, and Wilcoxon annotations. | Plot and comparison statistics. |
 | FeatureCounts expression visualization | `VlnPlot_fc()` | Draws Seurat-style sample-level violins directly from a featureCounts project. | Combined plot or list of ggplots. |
 | Differential-expression visualization | `plot_edgeR_MA()` | Plots average logCPM against logFC, with threshold-based colours and optional gene labels. | ggplot object. |
 | Differential-expression visualization | `plot_limma_MA()` | Plots limma average expression against logFC, with configurable significance, expression, and gene-label criteria. | ggplot object with summary, plotting data, labels, and thresholds. |
@@ -1328,7 +1328,7 @@ Requires ggplot2 and, when labels are requested, ggrepel.
 Displays prepared log2-CPM distributions for requested genes across sample
 groups. Gene symbols and stable IDs are both accepted. If a requested symbol
 resolves to multiple annotation rows, the row with the highest mean expression
-is selected and recorded explicitly.
+is selected.
 
 ```r
 bulk <- prepare_bulk_expression(
@@ -1343,37 +1343,41 @@ violin_result <- plot_bulk_violin(
   genes = c("GATA1", "SPI1", "CEBPA"),
   group_by = "Condition",
   split_by = "Sorting",
+  split_layout = "facet",
   group_order = c("Control", "Treated"),
+  comparisons = c("Control", "Treated"),
+  p_adjust_method = "BH",
   boxplot = TRUE,
   show_points = TRUE,
   save = "outputs/bulk_gene_expression.pdf"
 )
 
 violin_result$plot
-violin_result$summary
-violin_result$gene_mapping
+violin_result$stats
 ```
 
 The plot inherits the selected samples and normalization recorded in `bulk`.
 Requested gene order is preserved, group and split orders can be controlled
 explicitly, and point jitter is reproducible. Without
-`split_by`, genes use a wrap layout of at most four columns; with `split_by`,
-genes form facet rows and split values form columns. The automatic height
-adapts to either layout.
+`split_by`, genes use a wrap layout of at most four columns. With
+`split_by`, the default `split_layout = "dodge"` puts splits side by side
+and compares splits within each x-axis group. With `split_layout = "facet"`,
+splits form separate columns and comparisons are between x-axis groups
+within each split.
 
 `violin_scale` controls how widths are normalized across groups: `"width"`
 gives each violin the same maximum width, `"area"` gives each the same total
 area, and `"count"` makes width proportional to sample count. The default
 `"width"` mode emphasizes distribution shape without encoding unequal group
-sizes; individual points and the returned summaries retain sample-count
-context.
+sizes. Individual points and the comparison table provide sample counts.
 
-The returned list retains the plot, its complete long-format data, per-gene
-and per-panel descriptive statistics, resolved gene mapping, full normalized
-log2-CPM matrix, normalized edgeR object, normalization settings, and exact
-colour mapping. Metadata
-columns that conflict with generated plotting fields are preserved with a
-`metadata_` prefix. The plotting function requires ggplot2; preparation
+The updated function returns only `plot` and `stats`. The table reports
+sample sizes, test status, raw p-values, BH FDR, and adjusted p-values using
+the chosen method across valid tests in the call. Statistics are shown by
+default. Set `show_stats = FALSE` for a descriptive plot only.
+With `replicate_col`, repeated values are averaged per gene, replicate and
+plot group. Comparisons with shared replicate IDs are skipped because the
+Wilcoxon tests are unpaired. Plotting requires ggplot2 and preparation
 requires edgeR.
 
 This is a descriptive replicate-level view for raw bulk or replicate-aware
@@ -1700,6 +1704,7 @@ species-specific NicheNet model.
 | `BULK_PCA_MACARON_COLORS` | 15 muted pastel hexadecimal colours | Default ordered groups in `plot_bulk_pca()` and other bulk/pseudobulk visualizations. |
 | `BULK_QC_MACARON_COLORS` | 12 muted colours beginning with neutral grey | Default ordered groups in `plot_bulk_qc()`, especially when the first group is a reference or control. |
 | `BULK_VIOLIN_MACARON_COLORS` | 12 muted pastel hexadecimal colours | Default ordered groups in `plot_bulk_violin()`. |
+| `BULK_VIOLIN_SOFT_COLORS` | Eight soft hexadecimal colours | Optional `palette` for `plot_bulk_violin()`. |
 | `EDGER_MA_COLORS` | Up `#D87A91`, Down `#69A9A4`, NS `#D5D8DB` | Significance colours in `plot_edgeR_MA()`. |
 | `DE_HEATMAP_COLORS` | Blue, white, and muted red | Reusable symmetric low-midpoint-high scale. |
 | `GROUP_DE_HEATMAP_COLORS` | Eight sequential BuPu colours | Default palette in `plot_DE_heatmap()`. |

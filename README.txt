@@ -6,6 +6,13 @@ R entry point: R/scRNAseq_preprocessing.R
 
 Workflow guide
 
+Bulk RNA-seq violin plots
+
+plot_bulk_violin() supports side-by-side splits by default or separate
+facets with split_layout = "facet". Use replicate_col to average repeated
+observations and show_stats = FALSE for plots without Wilcoxon tests.
+The result contains plot and stats. See README.md for the example.
+
 Single-cell pairwise limma
 
 run_scrna_limma_pairwise() uses matched studies by default.

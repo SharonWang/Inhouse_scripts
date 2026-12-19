@@ -102,6 +102,13 @@ BULK_VIOLIN_MACARON_COLORS <- c(
 )
 
 
+#' Optional soft palette for bulk RNA-seq violin plots
+BULK_VIOLIN_SOFT_COLORS <- c(
+    "#AFC8DF", "#E6B4B9", "#AFC8B8", "#B8B3D8",
+    "#E8C6A0", "#C7D9D0", "#D9B8D0", "#E5DDB5"
+)
+
+
 #' Direction colours for edgeR MA plots
 #'
 #' @return Named hexadecimal character vector for Up, Down, and NS genes.
@@ -8244,113 +8251,67 @@ VlnPlot_fc <- function(
 }
 
 
-#' Plot normalized bulk RNA-seq expression distributions
+#' Plot bulk or pseudobulk log2-CPM distributions and comparisons
 #'
-#' Display selected genes from a prepared normalized-expression object as
-#' faceted sample-level violin plots. Optional boxplots and jittered sample
-#' points retain distribution summaries and individual biological-replicate
-#' context without recalculating normalization for each figure.
-#'
-#' @param bulk A `bulk_expression_prepared` object returned by
-#'   [prepare_bulk_expression()]. Its `logCPM`, `metadata`, `genes`, and `dge`
-#'   components must remain aligned.
-#' @param genes Non-empty character vector of gene symbols or stable gene IDs.
-#'   Requested order is preserved. Missing genes produce warnings; when one
-#'   request matches multiple annotation rows, the row with the highest mean
-#'   log2 CPM is used.
-#' @param group_by Character scalar naming the metadata column displayed on the
-#'   x-axis and used for violin colours.
-#' @param split_by `NULL` or a character scalar naming a metadata column used
-#'   for facet columns. Genes form facet rows when this is supplied.
-#' @param gene_col Character scalar naming the preferred gene-symbol column in
-#'   `bulk$genes`. Stable IDs are used when this column is absent or blank.
-#' @param gene_id_col Character scalar naming the preferred stable-ID column in
-#'   `bulk$genes`. Annotation row names are used when this column is absent.
-#' @param group_order `NULL` or a unique character vector defining x-axis group
-#'   order. Observed groups omitted from the vector are appended in first-seen
-#'   order; unobserved supplied values are dropped from the plotted levels.
-#' @param split_order `NULL` or a unique character vector defining split-panel
-#'   order. Observed values omitted from the vector are appended.
-#' @param colors `NULL` or a character colour vector. Unnamed colours are
-#'   assigned in plotted group order. Named colours must cover every observed
-#'   group. The default uses `BULK_VIOLIN_MACARON_COLORS` for up to 12 groups
-#'   and a pastel HCL palette for larger sets.
-#' @param violin_width Positive numeric scalar controlling violin width.
-#' @param violin_alpha Numeric scalar in `[0, 1]` controlling violin opacity.
-#' @param violin_linewidth Non-negative numeric scalar controlling violin
-#'   outline width.
-#' @param violin_scale One of `"width"`, `"area"`, or `"count"`, passed to
-#'   [ggplot2::geom_violin()]. `"width"` gives every violin the same maximum
-#'   width, `"area"` gives every violin the same total area, and `"count"`
-#'   scales width according to the number of observations.
-#' @param trim Logical scalar. Whether violin densities are trimmed to the
-#'   observed expression range.
-#' @param boxplot Logical scalar. Whether to overlay a white boxplot.
-#' @param box_width Positive numeric scalar controlling boxplot width.
-#' @param box_linewidth Non-negative numeric scalar controlling box outlines.
-#' @param show_points Logical scalar. Whether to overlay individual samples.
-#' @param point_size Positive numeric scalar controlling sample-point size.
-#' @param point_alpha Numeric scalar in `[0, 1]` controlling point opacity.
-#' @param jitter_width Non-negative numeric scalar controlling horizontal
-#'   jitter. A fixed seed makes point placement reproducible.
-#' @param facet_ncol `NULL` or a positive integer giving the number of gene
-#'   columns when `split_by` is `NULL`. The default uses at most four columns.
-#' @param free_y Logical scalar. Whether each facet row may use an independent
-#'   y-axis scale.
-#' @param italic_gene_title Logical scalar. Whether gene facet labels use
-#'   italic type.
-#' @param rotate_x Numeric scalar giving the x-axis label angle in degrees.
-#' @param y_title Character, expression, or other ggplot2-compatible y-axis
-#'   title. The default displays log2 CPM.
-#' @param title `NULL` or a character scalar used as the plot title.
-#' @param width Positive numeric scalar giving saved figure width in inches.
-#' @param height `NULL` or a positive numeric scalar giving saved figure height
-#'   in inches. When omitted, height is derived from the facet layout.
-#' @param save `NULL` or a character scalar giving an output figure path. PDF
-#'   files use `grDevices::cairo_pdf`; other formats are written at 300 dpi.
-#' @param verbose Logical scalar. Whether to print sample, gene, grouping, and
-#'   gene-resolution summaries.
-#'
-#' @return A named list containing:
-#'   \describe{
-#'     \item{plot}{The assembled `ggplot` object.}
-#'     \item{data}{Long-format plotting data with expression and sample
-#'       metadata. Metadata fields that collide with generated columns are
-#'       retained with a `metadata_` prefix.}
-#'     \item{summary}{Per-gene, per-group, and, when requested, per-split
-#'       sample count, mean, median, and standard deviation of log2 CPM.}
-#'     \item{gene_mapping}{Resolved requested gene, symbol, stable ID, and
-#'       original count-row mapping.}
-#'     \item{logCPM}{The complete prepared log2-CPM matrix before gene
-#'       selection.}
-#'     \item{dge}{The normalized [edgeR::DGEList()] object.}
-#'     \item{colors}{The named group-colour mapping used by the plot.}
-#'     \item{normalization}{The normalization settings inherited from `bulk`.}
-#'   }
-#'
-#' @details
-#' Prepare raw sample-level bulk RNA-seq or replicate-aware pseudobulk counts
-#' with [prepare_bulk_expression()] before plotting. The plot is descriptive
-#' and does not replace a design-aware differential-expression model, effect
-#' estimates, or biological replication checks. The input object is not
-#' modified. The `ggplot2` package is required.
-#'
-#' @examples
-#' \dontrun{
-#' bulk <- prepare_bulk_expression(project, subset = Tissue == "Lung")
-#' violin_result <- plot_bulk_violin(
-#'     bulk,
-#'     genes = c("GATA1", "SPI1", "CEBPA"),
-#'     group_by = "Condition",
-#'     split_by = "Sorting",
-#'     group_order = c("Control", "Treated"),
-#'     save = "outputs/bulk_gene_expression.pdf"
-#' )
-#' violin_result$plot
-#' violin_result$summary
-#' violin_result$gene_mapping
-#' }
-#'
+#' @param bulk Prepared expression from [prepare_bulk_expression()], with
+#'   aligned `logCPM`, `metadata`, and `genes`.
+#' @param genes Gene symbols or stable IDs in display order. Multiple matches
+#'   use the row with the highest mean expression.
+#' @param group_by Metadata column defining x-axis groups.
+#' @param split_by Optional metadata column defining split violins or facets.
+#' @param gene_col,gene_id_col Preferred gene-symbol and stable-ID columns.
+#' @param group_order,split_order Optional display orders. Observed values
+#'   omitted from the supplied order are appended.
+#' @param colors,palette Named or ordered colour vector. Supply either.
+#'   Colours map to splits in dodge mode and groups otherwise.
+#' @param violin_width,violin_alpha,violin_linewidth Violin width, opacity,
+#'   and outline width, respectively.
+#' @param violin_scale Width normalization passed to ggplot2.
+#' @param trim Whether to trim the density to the observed range.
+#' @param boxplot Whether to show an overlaid boxplot.
+#' @param box_width,box_linewidth Boxplot width and outline width.
+#' @param show_points Whether to show individual sample or replicate points.
+#' @param point_size,point_alpha,jitter_width Point size, opacity, and
+#'   horizontal jitter width.
+#' @param facet_ncol Optional number of columns when genes wrap.
+#' @param free_y Allow separate y-axis limits across gene panels.
+#' @param italic_gene_title Italicize gene titles.
+#' @param rotate_x Angle of the x-axis labels in degrees.
+#' @param y_title,title Axis label and optional plot title.
+#' @param width,height Saved figure size in inches. Height defaults to an
+#'   estimate from the panel layout.
+#' @param save Optional output figure path.
+#' @param verbose Print group sizes and comparison counts.
+#' @param replicate_col Optional metadata column identifying independent
+#'   biological replicates. Repeated observations are averaged within each
+#'   gene, group and split. If omitted, each sample is an observation.
+#' @param comparisons A list of label pairs, a single pair, or NULL for all
+#'   pairs. Compares splits within groups in dodge mode and groups within
+#'   each split panel in facet mode.
+#' @param show_stats Whether to compute and annotate Wilcoxon rank-sum tests.
+#' @param use_stars Use significance stars instead of numeric p-value labels.
+#' @param p_adjust_method Method passed to stats::p.adjust. Adjustment is
+#'   across all valid tests in this call. Defaults to "none".
+#' @param hide_ns Hide brackets with adjusted p-values at or above 0.05.
+#' @param min_replicates Minimum observations per side for a test.
+#' @param split_layout Use `"dodge"` for side-by-side violins or `"facet"`
+#'   for separate split columns.
+#' @param dodge_width Total width allocated to split positions.
+#' @param show_legend Show the colour legend. NULL shows it in dodge mode.
+#' @param title_size,axis_label_size,xtick_size,ytick_size,legend_title_size,legend_text_size
+#'   Font sizes for titles, axis labels, tick labels and legend text.
+#' @param stats_text_size Font size of comparison labels in points.
+#' @param bracket_linewidth Line width of the comparison brackets.
+#' @param bracket_spacing,bracket_height,bracket_offset,bracket_text_gap
+#'   Bracket spacing, height, offset from data, and text gap, each relative
+#'   to the expression range.
+#' @param figsize Optional width and height in inches overriding both values.
+#' @return List containing `plot` (ggplot) and `stats` (comparison table
+#'   with sample sizes, summaries, Wilcoxon statistics, raw p-values, BH FDR,
+#'   selected adjusted p-values, and test status).
+#' @details Tests are unpaired and exploratory. Comparisons sharing replicate
+#'   IDs across groups are skipped when replicate_col is supplied. Use a
+#'   study-design-aware model for differential expression.
 #' @export
 plot_bulk_violin <- function(
     bulk,
@@ -8366,7 +8327,7 @@ plot_bulk_violin <- function(
     violin_alpha = 0.65,
     violin_linewidth = 0.45,
     violin_scale = c("width", "area", "count"),
-    trim = FALSE,
+    trim = TRUE,
     boxplot = TRUE,
     box_width = 0.16,
     box_linewidth = 0.4,
@@ -8383,526 +8344,1420 @@ plot_bulk_violin <- function(
     width = 7,
     height = NULL,
     save = NULL,
-    verbose = TRUE
+    verbose = TRUE,
+    replicate_col = NULL,
+    comparisons = NULL,
+    show_stats = TRUE,
+    use_stars = FALSE,
+    p_adjust_method = "none",
+    hide_ns = FALSE,
+    min_replicates = 2L,
+    palette = NULL,
+    split_layout = c("dodge", "facet"),
+    dodge_width = 0.85,
+    show_legend = NULL,
+    title_size = 14,
+    axis_label_size = 12,
+    xtick_size = 11,
+    ytick_size = 10,
+    legend_title_size = 11,
+    legend_text_size = 10,
+    stats_text_size = 8,
+    bracket_linewidth = 0.5,
+    bracket_spacing = 0.11,
+    bracket_height = 0.025,
+    bracket_offset = 0.05,
+    bracket_text_gap = 0.018,
+    figsize = NULL
 ) {
+    # Check dependencies and input
+
+    if (!requireNamespace("ggplot2", quietly = TRUE)) {
+        stop("Package `ggplot2` is required.")
+    }
+
     violin_scale <- match.arg(violin_scale)
-    required_packages <- "ggplot2"
-    missing_packages <- required_packages[!vapply(
-        required_packages,
-        requireNamespace,
-        logical(1),
-        quietly = TRUE
-    )]
-    if (length(missing_packages) > 0L) {
+    split_layout <- match.arg(split_layout)
+
+    p_adjust_method <- match.arg(
+        p_adjust_method,
+        stats::p.adjust.methods
+    )
+
+    required_objects <- c(
+        "logCPM", "metadata", "genes"
+    )
+
+    if (!is.list(bulk) ||
+        !all(required_objects %in% names(bulk))) {
         stop(
-            "Please install required package(s): ",
-            paste(missing_packages, collapse = ", "),
-            call. = FALSE
+            "`bulk` must be the output of ",
+            "prepare_bulk_expression()."
         )
     }
 
-    required_objects <- c("logCPM", "metadata", "genes", "dge")
-    if (!is.list(bulk)) {
-        stop(
-            "`bulk` must be the output of prepare_bulk_expression().",
-            call. = FALSE
-        )
-    }
-    missing_objects <- setdiff(required_objects, names(bulk))
-    if (length(missing_objects) > 0L) {
-        stop(
-            "`bulk` is missing: ", paste(missing_objects, collapse = ", "),
-            ". Run prepare_bulk_expression() first.",
-            call. = FALSE
-        )
+    if (length(min_replicates) != 1L ||
+        !is.finite(min_replicates) ||
+        min_replicates < 2 ||
+        min_replicates != floor(min_replicates)) {
+        stop("min_replicates must be an integer >= 2.")
     }
 
+    if (!is.finite(dodge_width) ||
+        dodge_width <= 0 ||
+        dodge_width > 1) {
+        stop("dodge_width must be between 0 and 1.")
+    }
+
+    for (column in list(group_by, split_by, replicate_col, gene_col, gene_id_col)) {
+        if (!is.null(column) && (!is.character(column) || length(column) != 1L ||
+            is.na(column) || !nzchar(column))) {
+            stop("Metadata and gene column arguments must be non-empty strings.")
+        }
+    }
+    if (is.null(group_by) || is.null(gene_col) || is.null(gene_id_col)) {
+        stop("group_by, gene_col and gene_id_col must be column names.")
+    }
     logcpm <- bulk$logCPM
+    if (!is.matrix(logcpm) || !is.numeric(logcpm) || !nrow(logcpm) || !ncol(logcpm) ||
+        is.null(rownames(logcpm)) || is.null(colnames(logcpm))) {
+        stop("bulk$logCPM must be a named, non-empty numeric matrix.")
+    }
     meta <- as.data.frame(bulk$metadata)
     anno <- as.data.frame(bulk$genes)
-    dge <- bulk$dge
-    normalization_label <- if (!is.null(bulk$normalization$label)) {
-        bulk$normalization$label
-    } else {
-        "precomputed log2 CPM"
-    }
-    if ((!is.matrix(logcpm) && !inherits(logcpm, "Matrix")) ||
-        !is.numeric(logcpm) || nrow(logcpm) == 0L || ncol(logcpm) == 0L) {
-        stop("`bulk$logCPM` must be a non-empty numeric matrix-like object.",
-             call. = FALSE)
-    }
-    if (is.null(colnames(logcpm)) || is.null(rownames(logcpm)) ||
-        is.null(rownames(meta)) || is.null(rownames(anno))) {
-        stop("Expression, metadata, and annotations require row/column names.",
-             call. = FALSE)
-    }
-    if (anyDuplicated(colnames(logcpm)) || anyDuplicated(rownames(logcpm)) ||
-        anyDuplicated(rownames(meta)) || anyDuplicated(rownames(anno))) {
-        stop("Sample and gene row identifiers must be unique.", call. = FALSE)
-    }
-    if (!identical(colnames(logcpm), rownames(meta))) {
-        stop(
-            "colnames(bulk$logCPM) and rownames(bulk$metadata) must be ",
-            "identical and in the same order.", call. = FALSE
-        )
-    }
-    if (!identical(rownames(logcpm), rownames(anno))) {
-        stop(
-            "rownames(bulk$logCPM) and rownames(bulk$genes) must be identical ",
-            "and in the same order.", call. = FALSE
-        )
-    }
-    if (anyNA(logcpm) || any(!is.finite(logcpm))) {
-        stop("`bulk$logCPM` must contain finite values.",
-             call. = FALSE)
+
+    if (!identical(
+        colnames(logcpm),
+        rownames(meta)
+    )) {
+        stop("Expression matrix and metadata are not aligned.")
     }
 
-    scalar_text <- function(x) {
-        is.character(x) && length(x) == 1L && !is.na(x) && nzchar(x)
-    }
-    if (!scalar_text(group_by) ||
-        (!is.null(split_by) && !scalar_text(split_by)) ||
-        !scalar_text(gene_col) || !scalar_text(gene_id_col)) {
-        stop("Grouping and annotation column names must be non-empty strings.",
-             call. = FALSE)
-    }
-    reserved_columns <- c(".SampleID", "Gene", "GeneName", "GeneID", "Expression")
-    if (group_by %in% reserved_columns ||
-        (!is.null(split_by) && split_by %in% reserved_columns)) {
-        stop("`group_by` and `split_by` cannot use generated output names.",
-             call. = FALSE)
-    }
-    if (!group_by %in% colnames(meta)) {
-        stop("`group_by = \"", group_by, "\"` was not found in bulk$metadata.",
-             call. = FALSE)
-    }
-    if (!is.null(split_by) && !split_by %in% colnames(meta)) {
-        stop("`split_by = \"", split_by, "\"` was not found in bulk$metadata.",
-             call. = FALSE)
-    }
-    if (!is.null(split_by) && identical(group_by, split_by)) {
-        stop("`split_by` must differ from `group_by`.", call. = FALSE)
+    if (!identical(
+        rownames(logcpm),
+        rownames(anno)
+    )) {
+        stop("Expression matrix and gene annotation are not aligned.")
     }
 
-    logical_arguments <- list(
-        trim = trim,
-        boxplot = boxplot,
-        show_points = show_points,
-        free_y = free_y,
-        italic_gene_title = italic_gene_title,
-        verbose = verbose
+    if (anyDuplicated(rownames(logcpm)) ||
+        anyDuplicated(colnames(logcpm))) {
+        stop("Gene and sample identifiers must be unique.")
+    }
+
+    required_columns <- unique(c(
+        group_by,
+        split_by,
+        replicate_col
+    ))
+
+    missing_columns <- setdiff(
+        required_columns,
+        colnames(meta)
     )
-    invalid_logical <- names(logical_arguments)[!vapply(
-        logical_arguments,
-        function(x) is.logical(x) && length(x) == 1L && !is.na(x),
-        logical(1)
-    )]
-    if (length(invalid_logical) > 0L) {
+
+    if (length(missing_columns)) {
         stop(
-            "These arguments must be single TRUE/FALSE values: ",
-            paste(invalid_logical, collapse = ", "), call. = FALSE
+            "Missing metadata columns: ",
+            paste(missing_columns, collapse = ", ")
         )
     }
 
-    numeric_arguments <- list(
-        violin_width = violin_width,
-        violin_alpha = violin_alpha,
-        violin_linewidth = violin_linewidth,
-        box_width = box_width,
-        box_linewidth = box_linewidth,
-        point_size = point_size,
-        point_alpha = point_alpha,
-        jitter_width = jitter_width,
-        width = width,
-        rotate_x = rotate_x
-    )
-    invalid_numeric <- names(numeric_arguments)[!vapply(
-        numeric_arguments,
-        function(x) is.numeric(x) && length(x) == 1L &&
-            !is.na(x) && is.finite(x),
-        logical(1)
-    )]
-    if (length(invalid_numeric) > 0L) {
-        stop(
-            "These arguments must be finite numeric scalars: ",
-            paste(invalid_numeric, collapse = ", "), call. = FALSE
-        )
-    }
-    if (violin_width <= 0 || violin_linewidth < 0 ||
-        box_width <= 0 || box_linewidth < 0 || point_size <= 0 ||
-        jitter_width < 0 || width <= 0 ||
-        violin_alpha < 0 || violin_alpha > 1 ||
-        point_alpha < 0 || point_alpha > 1) {
-        stop("Plot dimensions, widths, sizes, and alpha values are out of range.",
-             call. = FALSE)
-    }
-    if (!is.null(height) && (!is.numeric(height) || length(height) != 1L ||
-        is.na(height) || !is.finite(height) || height <= 0)) {
-        stop("`height` must be NULL or a positive numeric scalar.", call. = FALSE)
-    }
-    if (!is.null(facet_ncol) && (!is.numeric(facet_ncol) ||
-        length(facet_ncol) != 1L || is.na(facet_ncol) ||
-        facet_ncol < 1 || facet_ncol != as.integer(facet_ncol))) {
-        stop("`facet_ncol` must be NULL or a positive integer.", call. = FALSE)
-    }
-    if (!is.null(save) && !scalar_text(save)) {
-        stop("`save` must be NULL or a non-empty file path.", call. = FALSE)
+    if (!is.null(split_by) &&
+        identical(group_by, split_by)) {
+        stop("group_by and split_by must be different.")
     }
 
-    genes <- unique(as.character(genes))
-    genes <- genes[!is.na(genes) & nzchar(genes)]
-    if (length(genes) == 0L) {
-        stop("`genes` must contain at least one non-empty gene label or ID.",
-             call. = FALSE)
+    if (!is.null(replicate_col) &&
+        replicate_col %in% c(group_by, split_by)) {
+        stop("replicate_col must differ from grouping columns.")
     }
-    for (order_name in c("group_order", "split_order")) {
-        order_value <- get(order_name)
-        if (!is.null(order_value) &&
-            (!is.character(order_value) || anyNA(order_value) ||
-             any(!nzchar(order_value)) || anyDuplicated(order_value))) {
-            stop("`", order_name, "` must be NULL or unique non-empty strings.",
-                 call. = FALSE)
+
+    if (!is.null(figsize)) {
+        if (length(figsize) != 2L ||
+            any(!is.finite(figsize)) ||
+            any(figsize <= 0)) {
+            stop("figsize must contain width and height in inches.")
         }
+
+        width <- figsize[1]
+        height <- figsize[2]
     }
 
-    group_values <- as.character(meta[[group_by]])
-    if (anyNA(group_values) || any(!nzchar(group_values))) {
-        stop("The selected `group_by` column contains missing or empty values.",
-             call. = FALSE)
-    }
-    if (!is.null(split_by)) {
-        split_values <- as.character(meta[[split_by]])
-        if (anyNA(split_values) || any(!nzchar(split_values))) {
-            stop("The selected `split_by` column contains missing or empty values.",
-                 call. = FALSE)
-        }
-    }
+    # Prepare gene annotation
 
-    anno$.GeneID_internal <- if (gene_id_col %in% colnames(anno)) {
+    gene_ids <- if (gene_id_col %in% colnames(anno)) {
         as.character(anno[[gene_id_col]])
+
     } else {
         rownames(anno)
     }
-    bad_gene_ids <- is.na(anno$.GeneID_internal) |
-        !nzchar(anno$.GeneID_internal)
-    anno$.GeneID_internal[bad_gene_ids] <- rownames(anno)[bad_gene_ids]
-    anno$.GeneName_internal <- if (gene_col %in% colnames(anno)) {
-        as.character(anno[[gene_col]])
-    } else {
-        anno$.GeneID_internal
-    }
-    bad_gene_names <- is.na(anno$.GeneName_internal) |
-        !nzchar(anno$.GeneName_internal)
-    anno$.GeneName_internal[bad_gene_names] <-
-        anno$.GeneID_internal[bad_gene_names]
 
-    selected_rows <- list()
-    gene_match_rows <- list()
+    bad_ids <- is.na(gene_ids) | !nzchar(gene_ids)
+
+    gene_ids[bad_ids] <- rownames(anno)[bad_ids]
+
+    gene_names <- if (gene_col %in% colnames(anno)) {
+        as.character(anno[[gene_col]])
+
+    } else {
+        gene_ids
+    }
+
+    bad_names <- is.na(gene_names) | !nzchar(gene_names)
+
+    gene_names[bad_names] <- gene_ids[bad_names]
+
+    genes <- unique(as.character(genes))
+
+    genes <- genes[
+        !is.na(genes) & nzchar(genes)
+    ]
+
+    if (!length(genes)) {
+        stop("No genes provided.")
+    }
+
+    # Extract expression for requested genes
+
+    expression_list <- list()
+
     for (gene in genes) {
-        candidates <- unique(c(
-            which(anno$.GeneName_internal == gene),
-            which(anno$.GeneID_internal == gene)
+        idx <- unique(c(
+            which(gene_names == gene),
+            which(gene_ids == gene),
+            which(rownames(logcpm) == gene)
         ))
-        if (length(candidates) == 0L) {
-            warning("Gene not found: ", gene, call. = FALSE)
+
+        if (!length(idx)) {
+            warning(
+                "Gene not found: ", gene,
+                call. = FALSE
+            )
+
             next
         }
-        if (length(candidates) > 1L) {
-            mean_expression <- rowMeans(
-                logcpm[candidates, , drop = FALSE], na.rm = TRUE
+
+        # Multiple gene IDs for the same symbol:
+        # select the row with the highest mean expression.
+
+        if (length(idx) > 1L) {
+            mean_exp <- rowMeans(
+                logcpm[idx, , drop = FALSE],
+                na.rm = TRUE
             )
-            chosen <- candidates[which.max(mean_expression)]
+
+            mean_exp[!is.finite(mean_exp)] <- -Inf
+            idx <- idx[which.max(mean_exp)]
+
             if (verbose) {
                 message(
-                    "Gene '", gene, "' matched ", length(candidates),
-                    " rows; using ", anno$.GeneID_internal[chosen],
-                    " (highest mean logCPM)."
+                    gene,
+                    ": multiple matches; using ",
+                    gene_ids[idx]
                 )
             }
-            candidates <- chosen
         }
-        selected_rows[[gene]] <- candidates
-        gene_match_rows[[gene]] <- data.frame(
-            RequestedGene = gene,
-            GeneName = anno$.GeneName_internal[candidates],
-            GeneID = anno$.GeneID_internal[candidates],
-            CountRow = rownames(anno)[candidates],
-            stringsAsFactors = FALSE
-        )
-    }
-    if (length(selected_rows) == 0L) {
-        stop("None of the requested genes were found.", call. = FALSE)
-    }
-    gene_mapping <- do.call(rbind, gene_match_rows)
-    rownames(gene_mapping) <- NULL
 
-    expression_rows <- lapply(names(selected_rows), function(gene) {
-        index <- selected_rows[[gene]]
-        data.frame(
-            .SampleID = colnames(logcpm),
+        df <- data.frame(
+            SampleID = colnames(logcpm),
             Gene = gene,
-            GeneName = anno$.GeneName_internal[index],
-            GeneID = anno$.GeneID_internal[index],
-            Expression = as.numeric(logcpm[index, , drop = TRUE]),
+            GeneName = gene_names[idx],
+            GeneID = gene_ids[idx],
+            Expression = as.numeric(logcpm[idx, ]),
+            Group = as.character(meta[[group_by]]),
             stringsAsFactors = FALSE
         )
-    })
-    expression_data <- do.call(rbind, expression_rows)
-    rownames(expression_data) <- NULL
 
-    metadata_copy <- meta
-    metadata_copy$.SampleID <- NULL
-    collisions <- intersect(colnames(metadata_copy), colnames(expression_data))
-    if (length(collisions) > 0L) {
-        replacement_names <- paste0("metadata_", collisions)
-        while (any(replacement_names %in% colnames(metadata_copy))) {
-            replacement_names <- paste0("metadata_", replacement_names)
+        df$Split <- if (!is.null(split_by)) {
+            as.character(meta[[split_by]])
+
+        } else {
+            "All"
         }
-        colnames(metadata_copy)[match(collisions, colnames(metadata_copy))] <-
-            replacement_names
+
+        df$Replicate <- if (!is.null(replicate_col)) {
+            as.character(meta[[replicate_col]])
+
+        } else {
+            df$SampleID
+        }
+
+        expression_list[[gene]] <- df
     }
-    metadata_index <- match(expression_data$.SampleID, rownames(metadata_copy))
-    if (anyNA(metadata_index)) {
-        stop(
-            "Metadata join failed for at least one sample. Check project order.",
+
+    if (!length(expression_list)) {
+        stop("None of the requested genes were found.")
+    }
+
+    plot_df <- do.call(
+        rbind,
+        expression_list
+    )
+
+    rownames(plot_df) <- NULL
+
+    genes_found <- names(expression_list)
+
+    # Remove invalid observations
+
+    keep <- (
+        is.finite(plot_df$Expression) &
+        !is.na(plot_df$Group) &
+        nzchar(plot_df$Group) &
+        !is.na(plot_df$Split) &
+        nzchar(plot_df$Split) &
+        !is.na(plot_df$Replicate) &
+        nzchar(plot_df$Replicate)
+    )
+
+    if (any(!keep)) {
+        warning(
+            sum(!keep),
+            " observations with invalid expression or metadata removed.",
             call. = FALSE
         )
     }
-    expression_data <- cbind(
-        expression_data,
-        metadata_copy[metadata_index, , drop = FALSE]
-    )
-    rownames(expression_data) <- NULL
 
-    observed_groups <- unique(as.character(expression_data[[group_by]]))
-    if (is.null(group_order)) {
-        group_order <- observed_groups
-    } else {
-        group_order <- c(group_order, setdiff(observed_groups, group_order))
+    plot_df <- plot_df[
+        keep,
+        ,
+        drop = FALSE
+    ]
+
+    if (!nrow(plot_df)) {
+        stop("No valid observations remain.")
     }
-    group_order <- group_order[group_order %in% observed_groups]
-    expression_data[[group_by]] <- factor(
-        as.character(expression_data[[group_by]]), levels = group_order
-    )
 
-    if (!is.null(split_by)) {
-        observed_splits <- unique(as.character(expression_data[[split_by]]))
-        if (is.null(split_order)) {
-            split_order <- observed_splits
-        } else {
-            split_order <- c(split_order, setdiff(observed_splits, split_order))
+    genes_found <- genes_found[
+        genes_found %in% plot_df$Gene
+    ]
+
+    # Set category order
+
+    get_levels <- function(
+        values,
+        requested_order = NULL
+    ) {
+        observed <- unique(
+            as.character(values)
+        )
+
+        if (is.null(requested_order)) {
+            return(observed)
         }
-        split_order <- split_order[split_order %in% observed_splits]
-        expression_data[[split_by]] <- factor(
-            as.character(expression_data[[split_by]]), levels = split_order
+
+        requested_order <- unique(
+            as.character(requested_order)
+        )
+
+        requested_order <- requested_order[
+            requested_order %in% observed
+        ]
+
+        c(
+            requested_order,
+            setdiff(observed, requested_order)
         )
     }
 
-    genes_found <- names(selected_rows)
-    expression_data$Gene <- factor(expression_data$Gene, levels = genes_found)
-    group_levels <- levels(droplevels(expression_data[[group_by]]))
-    if (is.null(colors)) {
-        colors <- if (length(group_levels) <=
-            length(BULK_VIOLIN_MACARON_COLORS)) {
-            BULK_VIOLIN_MACARON_COLORS[seq_along(group_levels)]
-        } else {
-            grDevices::hcl.colors(length(group_levels), palette = "Pastel 1")
-        }
-        names(colors) <- group_levels
+    group_levels <- get_levels(
+        plot_df$Group,
+        group_order
+    )
+
+    split_levels <- get_levels(
+        plot_df$Split,
+        split_order
+    )
+
+    # Aggregate repeated biological replicates
+
+    if (!is.null(replicate_col)) {
+        plot_df <- stats::aggregate(
+            Expression ~ Gene + GeneName + GeneID +
+                Group + Split + Replicate,
+            data = plot_df,
+            FUN = mean
+        )
+
+        plot_df$SampleID <- plot_df$Replicate
+    }
+
+    plot_df$Gene <- factor(
+        plot_df$Gene,
+        levels = genes_found
+    )
+
+    plot_df$Group <- factor(
+        plot_df$Group,
+        levels = group_levels
+    )
+
+    plot_df$Split <- factor(
+        plot_df$Split,
+        levels = split_levels
+    )
+
+    # Determine plotting layout
+
+    dodged <- (
+        !is.null(split_by) &&
+        split_layout == "dodge"
+    )
+
+    faceted <- (
+        !is.null(split_by) &&
+        split_layout == "facet"
+    )
+
+    color_levels <- if (dodged) {
+        split_levels
+
     } else {
-        if (!is.character(colors) || anyNA(colors) || any(!nzchar(colors))) {
-            stop("`colors` must contain valid non-missing colour strings.",
-                 call. = FALSE)
+        group_levels
+    }
+
+    plot_df$ColorGroup <- if (dodged) {
+        plot_df$Split
+
+    } else {
+        plot_df$Group
+    }
+
+    plot_df$ColorGroup <- factor(
+        plot_df$ColorGroup,
+        levels = color_levels
+    )
+
+    if (is.null(show_legend)) {
+        show_legend <- dodged
+    }
+
+    # Define colors
+
+    if (!is.null(palette)) {
+        if (!is.null(colors)) {
+            stop("Supply either colors or palette, not both.")
         }
-        if (is.null(names(colors))) {
-            if (length(colors) < length(group_levels)) {
-                stop("Not enough colors supplied.", call. = FALSE)
-            }
-            colors <- colors[seq_along(group_levels)]
-            names(colors) <- group_levels
+
+        colors <- palette
+    }
+
+    if (is.null(colors)) {
+        macaron_colors <- BULK_VIOLIN_MACARON_COLORS
+
+        if (length(color_levels) <=
+            length(macaron_colors)) {
+            colors <- macaron_colors[
+                seq_along(color_levels)
+            ]
+
         } else {
-            missing_colors <- setdiff(group_levels, names(colors))
-            if (length(missing_colors) > 0L) {
+            colors <- grDevices::hcl.colors(
+                length(color_levels),
+                palette = "Pastel 1"
+            )
+        }
+
+        names(colors) <- color_levels
+
+    } else {
+        if (is.null(names(colors))) {
+            if (length(colors) < length(color_levels)) {
+                stop("Not enough colors provided.")
+            }
+
+            colors <- colors[
+                seq_along(color_levels)
+            ]
+
+            names(colors) <- color_levels
+
+        } else {
+            missing_colors <- setdiff(
+                color_levels,
+                names(colors)
+            )
+
+            if (length(missing_colors)) {
                 stop(
-                    "Missing colors for group(s): ",
-                    paste(missing_colors, collapse = ", "), call. = FALSE
+                    "Missing colors for: ",
+                    paste(missing_colors, collapse = ", ")
                 )
             }
-            colors <- colors[group_levels]
+
+            colors <- colors[color_levels]
         }
     }
 
-    plot <- ggplot2::ggplot(
-        expression_data,
-        ggplot2::aes(
-            x = .data[[group_by]],
-            y = Expression,
-            fill = .data[[group_by]],
-            colour = .data[[group_by]]
-        )
-    ) +
-        ggplot2::geom_violin(
-            width = violin_width,
-            alpha = violin_alpha,
-            trim = trim,
-            linewidth = violin_linewidth,
-            scale = violin_scale
-        )
-    if (boxplot) {
-        plot <- plot + ggplot2::geom_boxplot(
-            width = box_width,
-            outlier.shape = NA,
-            fill = "white",
-            colour = "black",
-            linewidth = box_linewidth
-        )
-    }
-    if (show_points) {
-        plot <- plot + ggplot2::geom_point(
-            position = ggplot2::position_jitter(
-                width = jitter_width, height = 0, seed = 123
-            ),
-            size = point_size,
-            alpha = point_alpha,
-            stroke = 0.3
-        )
-    }
+    # Calculate exact x-axis positions
 
-    scale_setting <- if (free_y) "free_y" else "fixed"
-    n_genes <- length(genes_found)
-    if (is.null(split_by)) {
-        facet_columns <- if (is.null(facet_ncol)) {
-            min(n_genes, 4L)
-        } else {
-            as.integer(facet_ncol)
-        }
-        plot <- plot + ggplot2::facet_wrap(
-            ~Gene, ncol = facet_columns, scales = scale_setting
-        )
+    # Numeric positions ensure statistical brackets align
+    # correctly, even when a group-condition combination
+    # is missing.
+
+    n_splits <- length(split_levels)
+
+    offsets <- if (dodged) {
+        (
+            seq_len(n_splits) -
+                (n_splits + 1) / 2
+        ) * dodge_width / n_splits
+
     } else {
-        split_formula <- stats::reformulate(split_by, response = "Gene")
-        plot <- plot + ggplot2::facet_grid(
-            split_formula, scales = scale_setting
+        rep(0, n_splits)
+    }
+
+    names(offsets) <- split_levels
+
+    plot_df$X <- match(
+        as.character(plot_df$Group),
+        group_levels
+    )
+
+    if (dodged) {
+        plot_df$X <- plot_df$X +
+            unname(
+                offsets[as.character(plot_df$Split)]
+            )
+    }
+
+    plot_df$ViolinGroup <- interaction(
+        as.integer(plot_df$Gene),
+        as.integer(plot_df$Group),
+        as.integer(plot_df$Split),
+        drop = TRUE
+    )
+
+    violin_width_use <- if (dodged) {
+        min(violin_width, dodge_width) / n_splits
+
+    } else {
+        violin_width
+    }
+
+    box_width_use <- if (dodged) {
+        box_width / n_splits
+
+    } else {
+        box_width
+    }
+
+    jitter_width_use <- if (dodged) {
+        jitter_width / n_splits
+
+    } else {
+        jitter_width
+    }
+
+    # Define statistical comparisons
+
+    comparison_levels <- if (dodged) {
+        split_levels
+
+    } else {
+        group_levels
+    }
+
+    comparison_column <- if (dodged) {
+        "Split"
+
+    } else {
+        "Group"
+    }
+
+    stratum_column <- if (dodged) {
+        "Group"
+
+    } else {
+        "Split"
+    }
+
+    stratum_levels <- if (dodged) {
+        group_levels
+
+    } else {
+        split_levels
+    }
+
+    if (is.null(comparisons)) {
+        comparisons <- if (
+            length(comparison_levels) >= 2L
+        ) {
+            utils::combn(
+                comparison_levels,
+                2,
+                simplify = FALSE
+            )
+
+        } else {
+            list()
+        }
+    }
+
+    # Allow comparisons = c("WT", "KO")
+
+    if (is.character(comparisons) &&
+        length(comparisons) == 2L) {
+        comparisons <- list(comparisons)
+    }
+
+    if (show_stats) {
+        valid_comparisons <- is.list(comparisons) &&
+            all(vapply(
+                comparisons,
+                function(x) {
+                    length(x) == 2L &&
+                        !anyNA(x) &&
+                        length(unique(x)) == 2L &&
+                        all(x %in% comparison_levels)
+                },
+                logical(1)
+            ))
+
+        if (!valid_comparisons) {
+            stop(
+                "comparisons must contain pairs of ",
+                "observed condition labels."
+            )
+        }
+
+        comparison_keys <- vapply(
+            comparisons,
+            function(x) {
+                paste(
+                    sort(match(x, comparison_levels)),
+                    collapse = ":"
+                )
+            },
+            character(1)
+        )
+
+        if (anyDuplicated(comparison_keys)) {
+            stop("Duplicate statistical comparisons.")
+        }
+    }
+
+    # Perform statistical tests
+
+    stats_list <- list()
+
+    paired_detected <- FALSE
+
+    if (show_stats && length(comparisons)) {
+        for (gene in genes_found) {
+            for (stratum in stratum_levels) {
+                sub_df <- plot_df[
+                    as.character(plot_df$Gene) == gene &
+                    as.character(
+                        plot_df[[stratum_column]]
+                    ) == stratum,
+                    ,
+                    drop = FALSE
+                ]
+
+                for (comparison in comparisons) {
+                    g1 <- comparison[1]
+                    g2 <- comparison[2]
+
+                    df1 <- sub_df[
+                        as.character(
+                            sub_df[[comparison_column]]
+                        ) == g1,
+                        ,
+                        drop = FALSE
+                    ]
+
+                    df2 <- sub_df[
+                        as.character(
+                            sub_df[[comparison_column]]
+                        ) == g2,
+                        ,
+                        drop = FALSE
+                    ]
+
+                    v1 <- df1$Expression
+                    v2 <- df2$Expression
+
+                    n1 <- length(v1)
+                    n2 <- length(v2)
+
+                    p_value <- NA_real_
+                    statistic <- NA_real_
+
+                    test_status <- "OK"
+
+                    # Avoid treating paired biological samples
+                    # as independent samples.
+
+                    shared_replicates <- intersect(
+                        df1$Replicate,
+                        df2$Replicate
+                    )
+
+                    if (!is.null(replicate_col) &&
+                        length(shared_replicates)) {
+                        paired_detected <- TRUE
+
+                        test_status <- "Paired samples"
+
+                    } else if (
+                        n1 < min_replicates ||
+                        n2 < min_replicates
+                    ) {
+                        test_status <- "Insufficient replicates"
+
+                    } else {
+                        if (
+                            length(unique(c(v1, v2))) == 1L
+                        ) {
+                            p_value <- 1
+                            statistic <- n1 * n2 / 2
+
+                        } else {
+                            # Exact test for small samples
+                            # without tied observations.
+
+                            exact_test <- (
+                                n1 < 50 &&
+                                n2 < 50 &&
+                                !anyDuplicated(c(v1, v2))
+                            )
+
+                            test <- stats::wilcox.test(
+                                v1,
+                                v2,
+                                alternative = "two.sided",
+                                exact = exact_test,
+                                correct = TRUE
+                            )
+
+                            p_value <- test$p.value
+
+                            statistic <- unname(
+                                test$statistic
+                            )
+                        }
+                    }
+
+                    # Calculate bracket positions.
+
+                    if (dodged) {
+                        group_position <- match(
+                            stratum,
+                            group_levels
+                        )
+
+                        x1 <- group_position +
+                            unname(offsets[g1])
+
+                        x2 <- group_position +
+                            unname(offsets[g2])
+
+                    } else {
+                        x1 <- match(g1, group_levels)
+                        x2 <- match(g2, group_levels)
+                    }
+
+                    stats_list[[
+                        length(stats_list) + 1L
+                    ]] <- data.frame(
+                        Gene = gene,
+
+                        Stratum = stratum,
+
+                        Group1 = g1,
+                        Group2 = g2,
+
+                        n1 = n1,
+                        n2 = n2,
+
+                        Mean1 = if (n1) mean(v1) else NA_real_,
+                        Mean2 = if (n2) mean(v2) else NA_real_,
+
+                        Median1 = if (n1) median(v1) else NA_real_,
+                        Median2 = if (n2) median(v2) else NA_real_,
+
+                        Statistic = statistic,
+                        p_value = p_value,
+
+                        Test_status = test_status,
+
+                        xmin = min(x1, x2),
+                        xmax = max(x1, x2),
+
+                        stringsAsFactors = FALSE
+                    )
+                }
+            }
+        }
+    }
+
+    if (paired_detected) {
+        warning(
+            "Shared biological replicate IDs detected. ",
+            "Affected unpaired comparisons were skipped. ",
+            "Use a paired statistical analysis.",
+            call. = FALSE
         )
     }
 
-    gene_face_x <- if (is.null(split_by) && italic_gene_title) "italic" else "bold"
-    gene_face_y <- if (!is.null(split_by) && italic_gene_title) "italic" else "bold"
-    plot <- plot +
-        ggplot2::scale_fill_manual(values = colors, drop = FALSE) +
-        ggplot2::scale_colour_manual(values = colors, drop = FALSE) +
-        ggplot2::labs(
-            x = NULL, y = y_title, fill = group_by,
-            colour = group_by, title = title
+    stats_df <- if (length(stats_list)) {
+        do.call(rbind, stats_list)
+
+    } else {
+        data.frame(
+            Gene = character(),
+            Stratum = character(),
+            Group1 = character(),
+            Group2 = character(),
+            n1 = integer(),
+            n2 = integer(),
+            Mean1 = numeric(),
+            Mean2 = numeric(),
+            Median1 = numeric(),
+            Median2 = numeric(),
+            Statistic = numeric(),
+            p_value = numeric(),
+            Test_status = character(),
+            xmin = numeric(),
+            xmax = numeric()
+        )
+    }
+
+    # Multiple testing correction
+
+    stats_df$FDR <- rep(
+        NA_real_,
+        nrow(stats_df)
+    )
+
+    stats_df$p_adjusted <- rep(
+        NA_real_,
+        nrow(stats_df)
+    )
+
+    valid_tests <- which(
+        is.finite(stats_df$p_value)
+    )
+
+    if (length(valid_tests)) {
+        stats_df$FDR[valid_tests] <- stats::p.adjust(
+            stats_df$p_value[valid_tests],
+            method = "BH"
+        )
+
+        stats_df$p_adjusted[valid_tests] <- stats::p.adjust(
+            stats_df$p_value[valid_tests],
+            method = p_adjust_method
+        )
+    }
+
+    # Format statistical labels
+
+    format_stat <- function(p) {
+        if (is.na(p)) {
+            return("NA")
+        }
+
+        if (use_stars) {
+            if (p < 0.0001) return("****")
+            if (p < 0.001)  return("***")
+            if (p < 0.01)   return("**")
+            if (p < 0.05)   return("*")
+
+            return("ns")
+        }
+
+        prefix <- if (
+            p_adjust_method %in% c("BH", "fdr")
+        ) {
+            "FDR"
+
+        } else if (
+            p_adjust_method == "none"
+        ) {
+            "p"
+
+        } else {
+            "adj. p"
+        }
+
+        if (p < 0.0001) {
+            return(
+                paste0(prefix, " < 0.0001")
+            )
+        }
+
+        paste0(
+            prefix,
+            " = ",
+            format(p, digits = 2, trim = TRUE)
+        )
+    }
+
+    stats_df$Label <- vapply(
+        stats_df$p_adjusted,
+        format_stat,
+        character(1)
+    )
+
+    insufficient <- (
+        stats_df$Test_status ==
+            "Insufficient replicates"
+    )
+
+    stats_df$Label[insufficient] <- paste0(
+        "n < ",
+        min_replicates
+    )
+
+    stats_df$Gene <- factor(
+        stats_df$Gene,
+        levels = genes_found
+    )
+
+    # Prepare statistical brackets
+
+    annotation_df <- stats_df[
+        is.finite(stats_df$p_adjusted),
+        ,
+        drop = FALSE
+    ]
+
+    if (hide_ns) {
+        annotation_df <- annotation_df[
+            annotation_df$p_adjusted < 0.05,
+            ,
+            drop = FALSE
+        ]
+    }
+
+    if (faceted) {
+        annotation_df$Split <- factor(
+            annotation_df$Stratum,
+            levels = split_levels
+        )
+    }
+
+    annotation_df$y <- rep(
+        NA_real_,
+        nrow(annotation_df)
+    )
+
+    annotation_df$y_top <- rep(
+        NA_real_,
+        nrow(annotation_df)
+    )
+
+    annotation_df$y_text <- rep(
+        NA_real_,
+        nrow(annotation_df)
+    )
+
+    if (nrow(annotation_df)) {
+        for (gene in genes_found) {
+            # Match the y-axis range used by the facets.
+
+            values <- if (free_y) {
+                plot_df$Expression[
+                    as.character(plot_df$Gene) == gene
+                ]
+
+            } else {
+                plot_df$Expression
+            }
+
+            y_range <- diff(range(values))
+
+            if (!is.finite(y_range) || y_range <= 0) {
+                y_range <- max(
+                    abs(values),
+                    1
+                ) * 0.1
+            }
+
+            y_max <- max(values)
+
+            for (stratum in stratum_levels) {
+                idx <- which(
+                    as.character(annotation_df$Gene) == gene &
+                    annotation_df$Stratum == stratum
+                )
+
+                if (!length(idx)) {
+                    next
+                }
+
+                # Shorter comparisons below longer ones.
+
+                idx <- idx[
+                    order(
+                        annotation_df$xmax[idx] -
+                            annotation_df$xmin[idx]
+                    )
+                ]
+
+                for (j in seq_along(idx)) {
+                    i <- idx[j]
+
+                    annotation_df$y[i] <-
+                        y_max +
+                        y_range * (
+                            bracket_offset +
+                                (j - 1) * bracket_spacing
+                        )
+
+                    annotation_df$y_top[i] <-
+                        annotation_df$y[i] +
+                        y_range * bracket_height
+
+                    annotation_df$y_text[i] <-
+                        annotation_df$y_top[i] +
+                        y_range * bracket_text_gap
+                }
+            }
+        }
+    }
+
+    # Generate violin plot
+
+    # Density estimation requires at least two observations.
+    # Single-sample groups remain visible as individual points.
+
+    violin_n <- ave(
+        plot_df$Expression,
+        plot_df$ViolinGroup,
+        FUN = length
+    )
+
+    violin_df <- plot_df[
+        violin_n >= 2L,
+        ,
+        drop = FALSE
+    ]
+
+    p <- ggplot2::ggplot(
+        plot_df,
+        ggplot2::aes(
+            x = X,
+            y = Expression,
+            fill = ColorGroup,
+            group = ViolinGroup
+        )
+    )
+
+    if (nrow(violin_df)) {
+        p <- p +
+            ggplot2::geom_violin(
+                data = violin_df,
+                width = violin_width_use,
+                alpha = violin_alpha,
+                linewidth = violin_linewidth,
+                scale = violin_scale,
+                trim = trim,
+                colour = "black"
+            )
+    }
+
+    # Add boxplots
+
+    if (boxplot) {
+        p <- p +
+            ggplot2::geom_boxplot(
+                width = box_width_use,
+                linewidth = box_linewidth,
+                outlier.shape = NA,
+                fill = "white",
+                colour = "black",
+                show.legend = FALSE
+            )
+    }
+
+    # Add individual sample points
+
+    if (show_points) {
+        p <- p +
+            ggplot2::geom_point(
+                position = ggplot2::position_jitter(
+                    width = jitter_width_use,
+                    height = 0,
+                    seed = 123
+                ),
+                shape = 21,
+                size = point_size,
+                alpha = point_alpha,
+                colour = "black",
+                stroke = 0.3,
+                show.legend = FALSE
+            )
+    }
+
+    # Add statistical brackets
+
+    if (show_stats && nrow(annotation_df)) {
+        p <- p +
+            # Horizontal bracket
+
+            ggplot2::geom_segment(
+                data = annotation_df,
+                ggplot2::aes(
+                    x = xmin,
+                    xend = xmax,
+                    y = y_top,
+                    yend = y_top
+                ),
+                inherit.aes = FALSE,
+                linewidth = bracket_linewidth
+            ) +
+            # Left vertical bracket
+
+            ggplot2::geom_segment(
+                data = annotation_df,
+                ggplot2::aes(
+                    x = xmin,
+                    xend = xmin,
+                    y = y,
+                    yend = y_top
+                ),
+                inherit.aes = FALSE,
+                linewidth = bracket_linewidth
+            ) +
+            # Right vertical bracket
+
+            ggplot2::geom_segment(
+                data = annotation_df,
+                ggplot2::aes(
+                    x = xmax,
+                    xend = xmax,
+                    y = y,
+                    yend = y_top
+                ),
+                inherit.aes = FALSE,
+                linewidth = bracket_linewidth
+            ) +
+            # Statistical label
+
+            ggplot2::geom_text(
+                data = annotation_df,
+                ggplot2::aes(
+                    x = (xmin + xmax) / 2,
+                    y = y_text,
+                    label = Label
+                ),
+                inherit.aes = FALSE,
+                size = stats_text_size / 2.845,
+                vjust = 0
+            )
+    }
+
+    # Facet by gene
+
+    scale_setting <- if (free_y) {
+        "free_y"
+
+    } else {
+        "fixed"
+    }
+
+    n_genes <- length(genes_found)
+
+    facet_columns <- if (is.null(facet_ncol)) {
+        min(n_genes, 4L)
+
+    } else {
+        facet_ncol
+    }
+
+    if (faceted) {
+        p <- p +
+            ggplot2::facet_grid(
+                Gene ~ Split,
+                scales = scale_setting
+            )
+
+    } else if (n_genes > 1L) {
+        p <- p +
+            ggplot2::facet_wrap(
+                ~ Gene,
+                ncol = facet_columns,
+                scales = scale_setting
+            )
+    }
+
+    if (is.null(title) &&
+        n_genes == 1L &&
+        !faceted) {
+        title <- genes_found[1]
+    }
+
+    legend_title <- if (dodged) {
+        split_by
+
+    } else {
+        group_by
+    }
+
+    # Publication-style theme
+
+    p <- p +
+        ggplot2::scale_fill_manual(
+            values = colors,
+            drop = FALSE
         ) +
-        ggplot2::theme_classic(base_size = 10) +
+        ggplot2::scale_x_continuous(
+            breaks = seq_along(group_levels),
+            labels = group_levels,
+            expand = ggplot2::expansion(
+                add = 0.5
+            )
+        ) +
+        ggplot2::scale_y_continuous(
+            expand = ggplot2::expansion(
+                mult = c(0.04, 0.10)
+            )
+        ) +
+        ggplot2::labs(
+            x = NULL,
+            y = y_title,
+            fill = legend_title,
+            title = title
+        ) +
+        ggplot2::theme_classic(
+            base_size = 11
+        ) +
         ggplot2::theme(
             panel.grid = ggplot2::element_blank(),
-            axis.line = ggplot2::element_line(colour = "black", linewidth = 0.5),
-            axis.ticks = ggplot2::element_line(colour = "black", linewidth = 0.4),
-            axis.ticks.length = grid::unit(1.5, "mm"),
-            axis.text = ggplot2::element_text(colour = "black", size = 8.5),
+
+            axis.line = ggplot2::element_line(
+                colour = "black",
+                linewidth = 0.5
+            ),
+
+            axis.ticks = ggplot2::element_line(
+                colour = "black",
+                linewidth = 0.4
+            ),
+
+            axis.ticks.length = grid::unit(
+                1.5, "mm"
+            ),
+
+            axis.title = ggplot2::element_text(
+                size = axis_label_size,
+                colour = "black"
+            ),
+
             axis.text.x = ggplot2::element_text(
+                size = xtick_size,
                 angle = rotate_x,
                 hjust = if (rotate_x == 0) 0.5 else 1,
-                vjust = if (rotate_x == 0) 0.5 else 1
+                vjust = if (rotate_x == 0) 0.5 else 1,
+                colour = "black"
             ),
-            axis.title = ggplot2::element_text(colour = "black", size = 9.5),
+
+            axis.text.y = ggplot2::element_text(
+                size = ytick_size,
+                colour = "black"
+            ),
+
             strip.background = ggplot2::element_blank(),
-            strip.text.y = ggplot2::element_text(
-                colour = "black", face = gene_face_y, size = 9
-            ),
+
             strip.text.x = ggplot2::element_text(
-                colour = "black", face = gene_face_x, size = 9.5
+                size = title_size,
+                face = if (
+                    italic_gene_title && !faceted
+                ) "italic" else "bold",
+                colour = "black"
             ),
+
+            strip.text.y = ggplot2::element_text(
+                size = title_size,
+                face = if (
+                    italic_gene_title && faceted
+                ) "italic" else "bold",
+                colour = "black"
+            ),
+
             plot.title = ggplot2::element_text(
-                colour = "black", face = "bold", size = 10.5, hjust = 0.5
+                size = title_size,
+                face = if (
+                    italic_gene_title &&
+                    n_genes == 1L &&
+                    identical(title, genes_found[1])
+                ) "italic" else "bold",
+                hjust = 0.5,
+                colour = "black"
             ),
-            legend.position = "none",
-            plot.margin = ggplot2::margin(5.5, 5.5, 5.5, 5.5)
+
+            legend.position = if (
+                show_legend
+            ) "right" else "none",
+
+            legend.title = ggplot2::element_text(
+                size = legend_title_size
+            ),
+
+            legend.text = ggplot2::element_text(
+                size = legend_text_size
+            ),
+
+            panel.spacing = grid::unit(
+                1, "lines"
+            ),
+
+            plot.margin = ggplot2::margin(
+                8, 8, 8, 8
+            )
         )
 
+    # Save plot
+
     if (is.null(height)) {
-        height <- if (is.null(split_by)) {
-            max(3.5, ceiling(n_genes / facet_columns) * 3)
-        } else {
+        height <- if (faceted) {
             max(3.5, n_genes * 2.5)
+
+        } else {
+            max(
+                3.5,
+                ceiling(n_genes / facet_columns) * 3
+            )
         }
     }
+
     if (!is.null(save)) {
-        save_arguments <- list(
+        save_args <- list(
             filename = save,
-            plot = plot,
+            plot = p,
             width = width,
             height = height,
             units = "in"
         )
-        if (grepl("\\.pdf$", save, ignore.case = TRUE)) {
-            save_arguments$device <- grDevices::cairo_pdf
+
+        if (grepl("\\.pdf$", save, ignore.case = TRUE) &&
+            capabilities("cairo")) {
+            save_args$device <- grDevices::cairo_pdf
+
         } else {
-            save_arguments$dpi <- 300
+            save_args$dpi <- 300
         }
-        do.call(ggplot2::ggsave, save_arguments)
+
+        do.call(
+            ggplot2::ggsave,
+            save_args
+        )
     }
 
-    summary_fields <- c("Gene", group_by)
-    if (!is.null(split_by)) {
-        summary_fields <- c(summary_fields, split_by)
-    }
-    summary_indices <- split(
-        seq_len(nrow(expression_data)),
-        do.call(
-            interaction,
-            c(expression_data[summary_fields], list(drop = TRUE, lex.order = TRUE))
-        )
+    # Prepare final statistical table
+
+    stats_df$Stratum_variable <- rep(
+        if (dodged) {
+            group_by
+        } else if (faceted) {
+            split_by
+        } else {
+            "None"
+        },
+        nrow(stats_df)
     )
-    summary_data <- do.call(rbind, lapply(summary_indices, function(index) {
-        group_values <- expression_data[index[1], summary_fields, drop = FALSE]
-        values <- expression_data$Expression[index]
-        cbind(
-            group_values,
-            data.frame(
-                n = length(values),
-                mean = mean(values, na.rm = TRUE),
-                median = stats::median(values, na.rm = TRUE),
-                sd = stats::sd(values, na.rm = TRUE),
-                row.names = NULL
-            )
-        )
-    }))
-    rownames(summary_data) <- NULL
+
+    stats_df$Comparison_variable <- rep(
+        if (dodged) split_by else group_by,
+        nrow(stats_df)
+    )
+
+    stats_df$Test <- rep(
+        "Wilcoxon rank-sum",
+        nrow(stats_df)
+    )
+
+    stats_df$Adjustment <- rep(
+        p_adjust_method,
+        nrow(stats_df)
+    )
+
+    stats_df <- stats_df[, c(
+        "Gene",
+        "Stratum_variable",
+        "Stratum",
+        "Comparison_variable",
+        "Group1",
+        "Group2",
+        "n1",
+        "n2",
+        "Mean1",
+        "Mean2",
+        "Median1",
+        "Median2",
+        "Statistic",
+        "p_value",
+        "FDR",
+        "p_adjusted",
+        "Label",
+        "Test",
+        "Adjustment",
+        "Test_status"
+    ), drop = FALSE]
+
+    rownames(stats_df) <- NULL
+
+    # Print summary
 
     if (verbose) {
         message("")
         message("========================================")
         message(" Bulk RNA-seq violin plot")
         message("========================================")
-        message("Samples:  ", length(unique(expression_data$.SampleID)))
-        message("Genes:    ", paste(genes_found, collapse = ", "))
+
+        message(
+            "Genes: ",
+            paste(genes_found, collapse = ", ")
+        )
+
         message("Group by: ", group_by)
+
         if (!is.null(split_by)) {
             message("Split by: ", split_by)
+            message("Split layout: ", split_layout)
         }
-        message("Violin scale: ", violin_scale)
-        message("Normalization: ", normalization_label)
+
+        if (!is.null(bulk$normalization$label)) {
+            message(
+                "Normalization: ",
+                bulk$normalization$label
+            )
+        }
+
+        message(
+            "Statistical adjustment: ",
+            p_adjust_method
+        )
+
         message("")
-        message("Gene mapping:")
-        print(gene_mapping)
+        message("Sample / replicate numbers:")
+
+        print(
+            table(
+                plot_df$Group,
+                plot_df$Split,
+                plot_df$Gene
+            )
+        )
+
         message("")
-        message("Group counts:")
-        print(table(expression_data[[group_by]]))
+        message("Statistical comparisons: ", nrow(stats_df))
+        message("Valid tests: ", length(valid_tests))
         message("========================================")
     }
 
-    list(
-        plot = plot,
-        data = expression_data,
-        summary = summary_data,
-        gene_mapping = gene_mapping,
-        logCPM = logcpm,
-        dge = dge,
-        normalization = bulk$normalization,
-        colors = colors
+    # Return plot and statistics only
+
+    return(
+        list(
+            plot = p,
+            stats = stats_df
+        )
     )
 }
 

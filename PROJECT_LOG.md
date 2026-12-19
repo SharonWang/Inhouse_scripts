@@ -4,6 +4,12 @@ This file records changes to the reusable in-house single-cell RNA-seq
 preprocessing pipelines. All project files are maintained under
 `D:/Xiaonan/CODEX_projects/Inhouse_scripts/Inhouse_scripts`.
 
+## 2026-12-19
+
+- Updated `plot_bulk_violin()` with dodged and faceted splits, optional
+  replicate averaging, Wilcoxon annotations, and a `plot` / `stats` return.
+- Saved the supplied soft palette and documented the interface in both READMEs.
+
 ## Pairwise single-cell limma study selection
 
 - Updated `run_scrna_limma_pairwise()` with optional unmatched-study
