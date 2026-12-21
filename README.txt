@@ -6,6 +6,13 @@ R entry point: R/scRNAseq_preprocessing.R
 
 Workflow guide
 
+Cell Ranger sample-level QC
+
+Use cellranger_qc_summary() with one metadata row per sample and the
+parent folder containing the sample outputs. Review key QC metrics,
+failed files, and estimated extra read pairs at the chosen depth.
+See README.md for the export example.
+
 Bulk RNA-seq violin plots
 
 plot_bulk_violin() supports side-by-side splits by default or separate

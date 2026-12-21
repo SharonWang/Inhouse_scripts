@@ -29,9 +29,12 @@ if TYPE_CHECKING:
 __all__ = [
     "AGE_EXPRESSION_COLORS",
     "AT2_AGE_GROUP_COLORS",
+    "CELLRANGER_QC_COLORS",
+    "CELLRANGER_QC_REFERENCE_COLORS",
     "MHCII_GROUP_COLORS",
     "WT_CKO_COLORS",
     "aggregate_pseudobulk_counts",
+    "cellranger_qc_summary",
     "cluster_expression_summary",
     "convert_genes_to_features",
     "export_pseudobulk_counts",
@@ -56,6 +59,15 @@ __all__ = [
 # =============================================================================
 # Reusable colour palettes
 # =============================================================================
+
+
+CELLRANGER_QC_COLORS = (
+    "#91ACC8", "#C9A3B8", "#99B8A7", "#B8AED5",
+    "#D9B692", "#A7C4C2", "#D6A6A6", "#B5B5B5",
+)
+
+CELLRANGER_QC_REFERENCE_COLORS = ("#B85C70", "#777777", "#7B91B0")
+
 
 
 AGE_EXPRESSION_COLORS = {
@@ -320,6 +332,879 @@ def convert_genes_to_features(
 # =============================================================================
 # Quality control and cell calling
 # =============================================================================
+
+
+def cellranger_qc_summary(
+    meta,
+    dataDir,
+    sample_col="SampleName",
+    label_col=None,
+    group_col=None,
+    colors=None,
+    metrics=None,
+    reads_per_cell_refs=(20000, 30000),
+    target_reads_per_cell=30000,
+    reference_lines=None,
+    ncols=3,
+    panel_width=4,
+    panel_height=3.5,
+    rotation=45,
+    show_values=True,
+    show=True,
+    save_dir=None,
+    prefix="CellRanger_QC",
+    dpi=300,
+    verbose=True
+):
+    """
+    Read Cell Ranger count metrics_summary.csv files and
+    generate sample-level QC summaries.
+
+    Parameters
+    ----------
+    meta : pandas.DataFrame
+        Sample metadata. One row per sample.
+
+    dataDir : str or Path
+        Parent directory containing Cell Ranger sample folders.
+
+    sample_col : str
+        Metadata column matching the Cell Ranger folder name.
+
+    label_col : str or None
+        Metadata column used as figure labels.
+        If None, use sample_col.
+
+    group_col : str or None
+        Metadata column used to assign consistent colors.
+
+    colors : dict, list or None
+        Custom colors for samples or groups.
+
+    metrics : list or None
+        QC metrics to plot. If None, use default metrics.
+
+    reads_per_cell_refs : tuple
+        Reference lines for mean reads per cell.
+
+    target_reads_per_cell : int
+        Target for calculating additional sequencing.
+
+    reference_lines : dict or None
+        Optional reference lines for other QC metrics.
+        Percentage metrics use a 0-100 scale.
+
+    ncols : int
+        Number of metric panels in each row.
+    panel_width, panel_height : float
+        Width and height of each panel in inches.
+    rotation : float
+        Sample-label rotation in degrees.
+    show_values : bool
+        Annotate bars with their metric values.
+    show : bool
+        Display the assembled figure using Matplotlib.
+    save_dir : str, Path or None
+        Directory for saving tables and PDF and PNG figures. Existing files
+        with matching names are overwritten.
+    prefix : str
+        Filename stem for saved tables and figures.
+    dpi : int
+        Resolution of the PNG in dots per inch.
+    verbose : bool
+        Print import progress and a sequencing-depth summary.
+
+    Returns
+    -------
+    dict
+        summary       : All metadata and Cell Ranger metrics.
+        summary_key   : Selected important QC metrics.
+        sequencing    : Additional sequencing requirements.
+        failed_samples: Missing or unreadable files.
+        unavailable_metrics : Requested metrics with no usable numeric values.
+        colors        : Mapping of group or sample labels to colours.
+        figure        : Matplotlib figure.
+        axes          : Two-dimensional array of axes, including hidden panels.
+
+    Notes
+    -----
+    Reads one summary row per sample. Additional sequencing assumes a
+    constant cell count and is an arithmetic estimate at the specified target.
+    Unmarked fractional values for known percentage metrics are multiplied
+    by 100. This is a sample-level report and does not filter cells.
+    """
+
+    # Validate input
+
+    from matplotlib.ticker import StrMethodFormatter
+
+    dataDir = _validate_data_directory(dataDir)
+    if not isinstance(meta, pd.DataFrame) or not meta.columns.is_unique:
+        raise ValueError("meta must be a DataFrame with unique column names.")
+    meta = meta.copy().reset_index(drop=True)
+
+    label_col = sample_col if label_col is None else label_col
+
+    required_cols = [sample_col, label_col]
+
+    if group_col is not None:
+        required_cols.append(group_col)
+
+    missing_cols = [
+        col for col in required_cols
+        if col not in meta.columns
+    ]
+
+    if missing_cols:
+        raise ValueError(
+            f"Missing metadata columns: {missing_cols}"
+        )
+
+    if meta.empty:
+        raise ValueError("Metadata is empty.")
+
+    if meta[sample_col].isna().any():
+        raise ValueError("Missing sample IDs in metadata.")
+
+    meta[sample_col] = (
+        meta[sample_col].astype(str).str.strip()
+    )
+
+    if meta[sample_col].eq("").any():
+        raise ValueError("Empty sample IDs in metadata.")
+
+    if meta[sample_col].duplicated().any():
+        raise ValueError(
+            f"Duplicated sample IDs in {sample_col}"
+        )
+
+    if isinstance(ncols, bool) or not isinstance(ncols, Integral) or ncols < 1:
+        raise ValueError("ncols must be >= 1.")
+
+    if not np.isfinite(target_reads_per_cell) or target_reads_per_cell <= 0:
+        raise ValueError(
+            "target_reads_per_cell must be positive."
+        )
+
+    if sample_col in {"MetricsFile", "Error"} or "MetricsFile" in meta:
+        raise ValueError("Metadata conflicts with reserved diagnostic columns.")
+    for sample in meta[sample_col]:
+        if Path(sample).name != sample or sample in {".", ".."} or ":" in sample or "\\" in sample:
+            raise ValueError(f"Sample must be a folder name: {sample!r}")
+    if save_dir is not None and (
+        not isinstance(prefix, str) or not prefix.strip() or prefix in {".", ".."}
+        or any(char in prefix for char in "/\\:")
+    ):
+        raise ValueError("prefix must be a non-empty filename stem.")
+
+    # Define QC metrics
+
+    default_metrics = [
+        "Estimated Number of Cells",
+        "Mean Reads per Cell",
+        "Median Genes per Cell",
+        "Median UMI Counts per Cell",
+        "Sequencing Saturation",
+        "Fraction Reads in Cells",
+        "Valid Barcodes",
+        "Reads Mapped to Genome",
+        "Reads Mapped Confidently to Transcriptome",
+        "Q30 Bases in Barcode",
+        "Q30 Bases in RNA Read",
+        "Q30 Bases in UMI"
+    ]
+
+    metric_titles = {
+        "Estimated Number of Cells": "Estimated cells",
+        "Mean Reads per Cell": "Mean reads per cell",
+        "Median Genes per Cell": "Median genes per cell",
+        "Median UMI Counts per Cell": "Median UMIs per cell",
+        "Sequencing Saturation": "Sequencing saturation",
+        "Fraction Reads in Cells": "Fraction reads in cells",
+        "Valid Barcodes": "Valid barcodes",
+        "Valid UMIs": "Valid UMIs",
+        "Reads Mapped to Genome": "Genome mapping",
+        "Reads Mapped Confidently to Genome":
+            "Confident genome mapping",
+        "Reads Mapped Confidently to Transcriptome":
+            "Confident transcriptome mapping",
+        "Q30 Bases in Barcode": "Q30 – Barcode",
+        "Q30 Bases in RNA Read": "Q30 – RNA read",
+        "Q30 Bases in UMI": "Q30 – UMI",
+        "Total Genes Detected": "Total genes detected",
+        "Number of Reads": "Total read pairs"
+    }
+
+    # Handle naming differences between Cell Ranger versions
+    metric_aliases = {
+        "Q30 Bases in RNA": "Q30 Bases in RNA Read",
+        "cDNA PCR Duplication": "Sequencing Saturation"
+    }
+
+    metrics = (
+        default_metrics.copy()
+        if metrics is None
+        else [metrics] if isinstance(metrics, str) else list(metrics)
+    )
+
+    # Remove duplicated metric names
+    metrics = list(dict.fromkeys(metric_aliases.get(metric, metric) for metric in metrics))
+
+    # Helper functions
+
+    def is_percentage_metric(metric):
+        return (
+            metric.startswith("Q30")
+            or metric.startswith("Reads Mapped")
+            or metric.startswith("Reads Confidently Mapped")
+            or metric.startswith("Fraction")
+            or metric in {
+                "Sequencing Saturation",
+                "Valid Barcodes",
+                "Valid UMIs"
+            }
+        )
+
+    def parse_metric(value, metric):
+        """
+        Convert Cell Ranger values to numeric values.
+
+        Examples
+        --------
+        '18,234' -> 18234
+        '45.6%'  -> 45.6
+
+        Percentage metrics are returned on a 0-100 scale.
+        Unmarked fractions between 0 and 1 are assumed
+        to be fractions and multiplied by 100.
+        """
+
+        if pd.isna(value):
+            return np.nan
+
+        value = str(value).strip().replace(",", "")
+
+        if value.lower() in {
+            "", "nan", "none", "na", "n/a", "--"
+        }:
+            return np.nan
+
+        has_percent = value.endswith("%")
+
+        if has_percent:
+            value = value[:-1]
+
+        try:
+            numeric = float(value)
+            if not np.isfinite(numeric):
+                return np.nan
+
+            if (
+                is_percentage_metric(metric)
+                and not has_percent
+                and 0 <= numeric <= 1
+            ):
+                numeric *= 100
+
+            return numeric
+
+        except ValueError:
+            return value
+
+    # Read metrics_summary.csv for each sample
+
+    results = []
+    failed_samples = []
+
+    for i, row in meta.iterrows():
+        sample = row[sample_col]
+
+        metrics_file = (
+            dataDir
+            / sample
+            / "outs"
+            / "metrics_summary.csv"
+        )
+
+        try:
+            if not metrics_file.is_file():
+                raise FileNotFoundError(metrics_file)
+
+            sample_metrics = pd.read_csv(
+                metrics_file,
+                dtype=str,
+                encoding="utf-8-sig"
+            )
+
+            sample_metrics.columns = (
+                sample_metrics.columns.str.strip()
+            )
+
+            if len(sample_metrics) != 1:
+                raise ValueError(
+                    "Expected one row in metrics_summary.csv; "
+                    f"found {len(sample_metrics)}."
+                )
+
+            metric_dict = {}
+
+            for metric, value in (
+                sample_metrics.iloc[0].items()
+            ):
+                canonical_metric = metric_aliases.get(
+                    metric, metric
+                )
+
+                # Prefer canonical names when both are present
+                if (
+                    canonical_metric in sample_metrics.columns
+                    and canonical_metric != metric
+                ):
+                    continue
+
+                metric_dict[canonical_metric] = parse_metric(
+                    value,
+                    canonical_metric
+                )
+
+            # Prevent accidental overwriting of metadata
+            overlap = set(row.index) & set(metric_dict)
+
+            if overlap:
+                raise ValueError(
+                    f"Metadata/metric column overlap: {overlap}"
+                )
+
+            sample_result = row.to_dict()
+            sample_result.update(metric_dict)
+
+            sample_result["MetricsFile"] = str(metrics_file)
+
+            results.append(sample_result)
+
+            if verbose:
+                print(
+                    f"[{i + 1}/{len(meta)}] "
+                    f"Loaded {sample}"
+                )
+
+        except (OSError, ValueError, UnicodeError) as error:
+            failed_samples.append({
+                sample_col: sample,
+                "MetricsFile": str(metrics_file),
+                "Error": str(error)
+            })
+
+            if verbose:
+                print(
+                    f"[{i + 1}/{len(meta)}] "
+                    f"Failed: {sample} | {error}"
+                )
+
+    failed_samples = pd.DataFrame(
+        failed_samples,
+        columns=[sample_col, "MetricsFile", "Error"]
+    )
+
+    if not results:
+        raise RuntimeError(
+            "No Cell Ranger metrics were successfully loaded. "
+            + "; ".join(f"{row[sample_col]}: {row['Error']}" for row in failed_samples.head().to_dict("records"))
+        )
+
+    qc_summary = pd.DataFrame(results)
+
+    # Extract important QC metrics
+
+    important_metrics = default_metrics + [
+        "Number of Reads",
+        "Total Genes Detected",
+        "Valid UMIs",
+        "Reads Mapped Confidently to Genome"
+    ]
+
+    summary_cols = [
+        sample_col,
+        label_col
+    ]
+
+    if group_col is not None:
+        summary_cols.append(group_col)
+
+    summary_cols += important_metrics
+    summary_cols = list(dict.fromkeys(summary_cols))
+
+    summary_cols = [
+        col for col in summary_cols
+        if col in qc_summary.columns
+    ]
+
+    qc_summary_key = qc_summary[summary_cols].copy()
+
+    # Calculate additional sequencing requirements
+
+    def numeric_column(column):
+        if column not in qc_summary.columns:
+            return pd.Series(
+                np.nan,
+                index=qc_summary.index
+            )
+
+        return pd.to_numeric(
+            qc_summary[column],
+            errors="coerce"
+        )
+
+    n_cells = numeric_column("Estimated Number of Cells")
+    reads_per_cell = numeric_column("Mean Reads per Cell")
+    total_reads = numeric_column("Number of Reads")
+
+    # Use actual total reads where available
+    # Otherwise estimate from cells × mean reads/cell
+    total_reads = total_reads.fillna(
+        n_cells * reads_per_cell
+    )
+
+    target_total_reads = (
+        n_cells * target_reads_per_cell
+    )
+
+    additional_reads = (
+        target_total_reads - total_reads
+    ).clip(lower=0)
+
+    sequencing = qc_summary[
+        list(dict.fromkeys([sample_col, label_col]))
+    ].copy()
+
+    sequencing["Estimated_Cells"] = n_cells
+
+    sequencing["Current_Reads_per_Cell"] = (
+        reads_per_cell
+    )
+
+    sequencing["Sequencing_Saturation_pct"] = (
+        numeric_column("Sequencing Saturation")
+    )
+
+    sequencing["Median_Genes_per_Cell"] = (
+        numeric_column("Median Genes per Cell")
+    )
+
+    sequencing["Median_UMIs_per_Cell"] = (
+        numeric_column("Median UMI Counts per Cell")
+    )
+
+    sequencing["Target_Reads_per_Cell"] = (
+        target_reads_per_cell
+    )
+
+    sequencing["Current_Read_Pairs_M"] = (
+        total_reads / 1e6
+    )
+
+    sequencing["Target_Read_Pairs_M"] = (
+        target_total_reads / 1e6
+    )
+
+    sequencing["Additional_Read_Pairs_M"] = (
+        additional_reads / 1e6
+    )
+
+    # Assuming PE150 sequencing
+    sequencing["Additional_Gb_PE150"] = (
+        additional_reads * 300 / 1e9
+    )
+
+    # Assuming 28 bp R1 + 90 bp R2
+    sequencing["Additional_Gb_28_90"] = (
+        additional_reads * 118 / 1e9
+    )
+
+    sequencing["Depth_Status"] = np.select(
+        [
+            reads_per_cell.isna(),
+            (reads_per_cell < 20000) & (reads_per_cell < target_reads_per_cell),
+            reads_per_cell < target_reads_per_cell
+        ],
+        [
+            "Missing",
+            "Below 20k",
+            "Below target"
+        ],
+        default="Target reached"
+    )
+
+    # Assign plotting labels and colors
+
+    labels = (
+        qc_summary[label_col]
+        .fillna(qc_summary[sample_col])
+        .astype(str)
+        .tolist()
+    )
+
+    if group_col is None:
+        groups = qc_summary[sample_col].tolist()
+
+    else:
+        groups = (
+            qc_summary[group_col]
+            .fillna("Unknown")
+            .astype(str)
+            .tolist()
+        )
+
+    unique_groups = list(dict.fromkeys(groups))
+
+    default_colors = CELLRANGER_QC_COLORS
+
+    if colors is None:
+        color_dict = {
+            group: default_colors[
+                i % len(default_colors)
+            ]
+            for i, group in enumerate(unique_groups)
+        }
+
+    elif isinstance(colors, Mapping):
+        color_dict = {
+            group: colors.get(group, "#B5B5B5")
+            for group in unique_groups
+        }
+
+    else:
+        colors = list(colors)
+
+        if len(colors) < len(unique_groups):
+            raise ValueError(
+                "Not enough colors for all samples/groups."
+            )
+
+        color_dict = dict(zip(unique_groups, colors))
+
+    bar_colors = [
+        color_dict[group]
+        for group in groups
+    ]
+
+    # Prepare reference lines
+
+    plot_refs = {
+        "Mean Reads per Cell": reads_per_cell_refs
+    }
+
+    if reference_lines is not None:
+        plot_refs.update(reference_lines)
+
+    # Skip metrics missing from all samples
+    available_metrics = [
+        metric for metric in metrics
+        if metric in qc_summary.columns
+        and numeric_column(metric).notna().any()
+    ]
+
+    unavailable_metrics = [
+        metric for metric in metrics
+        if metric not in available_metrics
+    ]
+
+    if unavailable_metrics and verbose:
+        print(
+            "\nUnavailable plotting metrics:",
+            unavailable_metrics
+        )
+
+    if not available_metrics:
+        raise ValueError(
+            "None of the requested QC metrics are available."
+        )
+
+    # Generate QC summary figure
+
+    nrows = math.ceil(
+        len(available_metrics) / ncols
+    )
+
+    fig, axes = plt.subplots(
+        nrows=nrows,
+        ncols=ncols,
+        figsize=(
+            ncols * panel_width,
+            nrows * panel_height
+        ),
+        squeeze=False,
+        constrained_layout=True
+    )
+
+    axes_flat = axes.ravel()
+
+    x = np.arange(len(qc_summary))
+
+    for ax, metric in zip(
+        axes_flat,
+        available_metrics
+    ):
+        values = numeric_column(metric).to_numpy(
+            dtype=float
+        )
+
+        valid = np.isfinite(values)
+
+        bars = ax.bar(
+            x[valid],
+            values[valid],
+            color=np.asarray(bar_colors)[valid],
+            width=0.65,
+            edgecolor="#555555",
+            linewidth=0.4,
+            zorder=3
+        )
+
+        is_pct = is_percentage_metric(metric)
+
+        # Reference lines
+        refs = plot_refs.get(metric, [])
+
+        if refs is None:
+            refs = []
+
+        if np.isscalar(refs):
+            refs = [refs]
+
+        refs = [float(ref) for ref in refs]
+        if not all(np.isfinite(ref) and ref >= 0 for ref in refs):
+            raise ValueError(f"Reference lines for {metric!r} must be finite and non-negative.")
+
+        reference_colors = CELLRANGER_QC_REFERENCE_COLORS
+
+        for j, ref in enumerate(refs):
+            ax.axhline(
+                ref,
+                color=reference_colors[
+                    j % len(reference_colors)
+                ],
+                linestyle="--",
+                linewidth=1,
+                zorder=2
+            )
+
+            ax.text(
+                0.98,
+                ref,
+                f"{ref:,.0f}" + ("%" if is_pct else ""),
+                transform=ax.get_yaxis_transform(),
+                ha="right",
+                va="bottom",
+                fontsize=8,
+                color=reference_colors[
+                    j % len(reference_colors)
+                ]
+            )
+
+        # Axis limits
+        if is_pct:
+            ymax = max(
+                100,
+                np.nanmax(values),
+                max(refs, default=0)
+            )
+
+            ax.set_ylim(0, ymax * 1.12)
+            ax.set_ylabel("%")
+
+        else:
+            ymax = max(
+                np.nanmax(values),
+                max(refs, default=0),
+                1
+            )
+
+            ax.set_ylim(0, ymax * 1.18)
+
+            ax.yaxis.set_major_formatter(
+                StrMethodFormatter("{x:,.0f}")
+            )
+
+        # Show numeric values above each bar
+        if show_values:
+            for bar, value in zip(bars, values[valid]):
+                text = (
+                    f"{value:.1f}%"
+                    if is_pct
+                    else f"{value:,.0f}"
+                )
+
+                ax.annotate(
+                    text,
+                    xy=(
+                        bar.get_x() + bar.get_width() / 2,
+                        value
+                    ),
+                    xytext=(0, 3),
+                    textcoords="offset points",
+                    ha="center",
+                    va="bottom",
+                    fontsize=9
+                )
+
+        # Mark missing metrics
+        for position in x[~valid]:
+            ax.text(
+                position,
+                ax.get_ylim()[1] * 0.025,
+                "NA",
+                ha="center",
+                va="bottom",
+                fontsize=8,
+                color="grey"
+            )
+
+        ax.set_title(
+            metric_titles.get(metric, metric),
+            fontsize=12,
+            fontweight="medium",
+            pad=10
+        )
+
+        ax.set_xticks(x)
+        ax.set_xticklabels(
+            labels,
+            rotation=rotation,
+            ha="right" if rotation else "center",
+            fontsize=9
+        )
+
+        ax.set_xlim(-0.6, len(x) - 0.4)
+
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+
+        ax.grid(
+            axis="y",
+            linestyle=":",
+            alpha=0.3,
+            zorder=0
+        )
+
+        ax.tick_params(
+            axis="both",
+            labelsize=9
+        )
+
+    # Remove unused panels
+    for ax in axes_flat[len(available_metrics):]:
+        ax.set_visible(False)
+
+    fig.suptitle(
+        "Cell Ranger – Sequencing QC Summary",
+        fontsize=16,
+        fontweight="medium"
+    )
+
+    # Save results
+
+    if save_dir is not None:
+        save_dir = Path(save_dir)
+        save_dir.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        qc_summary.to_csv(
+            save_dir / f"{prefix}_All_metrics.csv",
+            index=False
+        )
+
+        qc_summary_key.to_csv(
+            save_dir / f"{prefix}_Key_metrics.csv",
+            index=False
+        )
+
+        sequencing.to_csv(
+            save_dir / f"{prefix}_Sequencing.csv",
+            index=False,
+            float_format="%.3f"
+        )
+
+        failed_samples.to_csv(
+            save_dir / f"{prefix}_Failed_samples.csv",
+            index=False
+        )
+
+        fig.savefig(
+            save_dir / f"{prefix}.pdf",
+            bbox_inches="tight"
+        )
+
+        fig.savefig(
+            save_dir / f"{prefix}.png",
+            dpi=dpi,
+            bbox_inches="tight",
+            facecolor="white"
+        )
+
+        if verbose:
+            print(f"\nResults saved to: {save_dir}")
+
+    # Print summary
+
+    if verbose:
+        print("\n" + "=" * 60)
+        print("Cell Ranger QC summary")
+        print("=" * 60)
+
+        print(f"Total samples:       {len(meta)}")
+        print(f"Successful samples:  {len(qc_summary)}")
+        print(f"Failed samples:      {len(failed_samples)}")
+
+        print(
+            f"Total estimated cells: "
+            f"{n_cells.sum(min_count=1):,.0f}"
+        )
+
+        print(
+            f"Total read pairs: "
+            f"{total_reads.sum(min_count=1) / 1e6:,.2f} M"
+        )
+
+        print(
+            f"Target reads/cell: "
+            f"{target_reads_per_cell:,}"
+        )
+
+        print(
+            f"Additional read pairs: "
+            f"{additional_reads.sum(min_count=1) / 1e6:,.2f} M"
+        )
+
+        print(
+            f"Additional sequencing (PE150): "
+            f"{additional_reads.sum(min_count=1) * 300 / 1e9:,.2f} Gb"
+        )
+
+        if additional_reads.isna().any():
+            print(
+                "Note: sequencing totals exclude samples "
+                "with missing read/cell information."
+            )
+
+        print("=" * 60)
+
+    if show:
+        plt.show()
+
+    return {
+        "summary": qc_summary,
+        "summary_key": qc_summary_key,
+        "sequencing": sequencing,
+        "failed_samples": failed_samples,
+        "unavailable_metrics": unavailable_metrics,
+        "colors": color_dict,
+        "figure": fig,
+        "axes": axes
+    }
+
 
 
 def ordmag_filter(

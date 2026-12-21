@@ -163,6 +163,7 @@ from Python.scRNAseq_preprocessing import (
 | 10X preparation | `convert_genes_to_features()` | Converts legacy compressed 10X gene tables into modern feature tables. | List of output `Path` objects written during the call. |
 | Data loading | `read_one_gsm()` | Reads one GEO 10X matrix and records the original barcode and GSM accession. | `AnnData` object. |
 | Cell calling | `ordmag_filter()` | Applies an approximate Cell Ranger OrdMag Step 1 UMI threshold. | Cell mask, UMI threshold, and per-barcode UMI totals. |
+| Sample-level QC | `cellranger_qc_summary()` | Combines Cell Ranger metrics, plots QC, and estimates additional sequencing. | QC and sequencing tables, failure report, figure, and axes. |
 | Gene matching | `match_genes_to_adata()` | Matches requested genes exactly and then case-insensitively against AnnData variable names. | Ordered unique list of matched AnnData gene names. |
 | Signature scoring | `score_and_assign_two_signatures()` | Scores two gene programs and assigns each cell to the higher-scoring signature. | The annotated input `AnnData` object. |
 | Expression summary | `cluster_expression_summary()` | Calculates mean expression and percentage detected for requested genes within each observed cell or spot group. | Long-form pandas `DataFrame`. |
@@ -215,6 +216,32 @@ The returned object uses unique gene symbols as variable names and includes:
 - `adata.obs["GSM"]`: normalized GSM accession supplied by the caller.
 
 ### Quality control and cell calling
+
+#### `cellranger_qc_summary(...)`
+
+Summarizes one Cell Ranger `outs/metrics_summary.csv` per sample. Use a
+metadata table with one row per sample and folder names in `SampleName`.
+The function reports unreadable samples, standardizes selected metric aliases
+and percentages, and plots the available metrics. Its sequencing table
+estimates additional read pairs for a specified depth at the current
+estimated cell count.
+
+```python
+from Python.scRNAseq_preprocessing import cellranger_qc_summary
+
+qc = cellranger_qc_summary(
+    sample_metadata, "cellranger_outputs",
+    target_reads_per_cell=30_000, show=False,
+    save_dir="outputs/cellranger_qc",
+)
+qc["summary_key"]
+qc["failed_samples"]
+```
+
+The result also includes the full metrics and sequencing tables, unavailable
+metrics, colour mapping, figure, and axes. Optional export writes CSVs,
+a PDF, and a PNG. The default palettes are `CELLRANGER_QC_COLORS` and
+`CELLRANGER_QC_REFERENCE_COLORS`.
 
 #### `ordmag_filter(adata, expect_cells=8000)`
 

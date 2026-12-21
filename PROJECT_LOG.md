@@ -4,6 +4,12 @@ This file records changes to the reusable in-house single-cell RNA-seq
 preprocessing pipelines. All project files are maintained under
 `D:/Xiaonan/CODEX_projects/Inhouse_scripts/Inhouse_scripts`.
 
+## 2026-12-21
+
+- Added Python `cellranger_qc_summary()` for sample-level metrics,
+  sequencing-depth estimates, QC plots, and optional export.
+- Saved the supplied QC palettes and documented the workflow in both READMEs.
+
 ## 2026-12-19
 
 - Updated `plot_bulk_violin()` with dodged and faceted splits, optional
