@@ -1151,6 +1151,15 @@ This workflow uses `edgeR::filterByExpr()` after selecting the comparison,
 followed by TMM normalization, robust dispersion estimation, quasi-likelihood
 fitting, and a quasi-likelihood F-test.
 
+Tune the expression filter with `min.count`, `min.total.count`, `large.n`,
+and `min.prop`. Additional named filter options can go in `filter_args`.
+For a prespecified gene of interest, use `force_keep_genes = c("Trem2")`.
+The override matches row IDs or symbols in `force_keep_gene_col` and
+requires positive total counts. Inspect `results$Passed_filterByExpr`,
+`results$Forced_keep`, and `forced_keep_genes` to distinguish ordinary
+filter passes from overrides. The retained gene set is used for TMM and
+testing, so overrides can affect normalization and adjusted p-values.
+
 #### `limma_voom_pairwise(...)`
 
 ```r

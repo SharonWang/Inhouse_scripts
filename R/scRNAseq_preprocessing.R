@@ -3174,11 +3174,25 @@ prepare_bulk_expression <- function(
 #'   or negative significant effects receive directional labels.
 #' @param verbose Logical scalar. Whether to print sample counts, filtering
 #'   totals, covariates, and significant-gene summaries.
+#' @param min.count,min.total.count Minimum count and total-count thresholds
+#'   forwarded to [edgeR::filterByExpr()].
+#' @param large.n,min.prop Large-group threshold and minimum proportion
+#'   used by the expression filter.
+#' @param force_keep_genes Optional character vector of IDs or symbols.
+#'   Matching genes with positive total counts can bypass expression filtering.
+#' @param force_keep_gene_col Gene annotation column used for symbol matching
+#'   alongside count row IDs. If absent, only row IDs are matched.
+#' @param filter_args Named list of additional filterByExpr arguments. The
+#'   function controls the expression input, group, design and named thresholds.
 #'
 #' @return A named list containing `method`, comparison label, annotated
 #'   `results`, filtered and normalized `dge`, fitted `fit`, quasi-likelihood
 #'   `test`, `design`, numeric `contrast`, selected `metadata`, the original
 #'   gene-length `keep_genes` filter, group names, and group sample counts.
+#'   Also includes the unmodified filter mask (`keep_genes_filterByExpr`),
+#'   IDs retained solely by override (`forced_keep_genes`), and
+#'   `filter_parameters`. Results flag normal passes and overrides in
+#'   `Passed_filterByExpr` and `Forced_keep`.
 #'
 #' @details
 #' Expression filtering is performed with [edgeR::filterByExpr()] only after
@@ -3217,7 +3231,14 @@ edgeR_pairwise <- function(
     robust = TRUE,
     fdr_cutoff = 0.05,
     logfc_cutoff = 0,
-    verbose = TRUE
+    verbose = TRUE,
+    min.count = 10,
+    min.total.count = 15,
+    large.n = 10,
+    min.prop = 0.7,
+    force_keep_genes = NULL,
+    force_keep_gene_col = "gene_name",
+    filter_args = list()
 ) {
     if (!requireNamespace("edgeR", quietly = TRUE)) {
         stop("edgeR is required.")
@@ -3244,6 +3265,41 @@ edgeR_pairwise <- function(
         is.na(logfc_cutoff) || !is.finite(logfc_cutoff) || logfc_cutoff < 0) {
         stop("logfc_cutoff must be a finite, non-negative numeric scalar.")
     }
+
+    filter_parameters <- list(
+        min.count = min.count, min.total.count = min.total.count,
+        large.n = large.n, min.prop = min.prop
+    )
+    invalid_filter <- vapply(filter_parameters, function(x) {
+        !is.numeric(x) || length(x) != 1L || !is.finite(x) || x < 0
+    }, logical(1))
+    if (any(invalid_filter)) {
+        stop("Invalid filtering parameters: ",
+             paste(names(filter_parameters)[invalid_filter], collapse = ", "))
+    }
+    if (large.n < 1 || min.prop > 1) {
+        stop("large.n must be at least one and min.prop must be between zero and one.")
+    }
+    if (!is.list(filter_args) ||
+        (length(filter_args) && (is.null(names(filter_args)) ||
+         anyNA(names(filter_args)) || any(!nzchar(names(filter_args))) ||
+         anyDuplicated(names(filter_args))))) {
+        stop("filter_args must be a list with unique, non-empty argument names.")
+    }
+    conflicts <- intersect(names(filter_args), c("y", "design", "group", names(filter_parameters)))
+    if (length(conflicts)) {
+        stop("Reserved filtering arguments: ", paste(conflicts, collapse = ", "))
+    }
+    if (!is.null(force_keep_genes) &&
+        (!is.character(force_keep_genes) || anyNA(force_keep_genes) ||
+         any(!nzchar(trimws(force_keep_genes))))) {
+        stop("force_keep_genes must contain non-missing, non-empty IDs or symbols.")
+    }
+    if (!is.character(force_keep_gene_col) || length(force_keep_gene_col) != 1L ||
+        is.na(force_keep_gene_col) || !nzchar(force_keep_gene_col)) {
+        stop("force_keep_gene_col must be a non-empty column name.")
+    }
+    filter_parameters <- c(filter_parameters, filter_args)
 
     subset_expression <- substitute(subset)
     if (identical(subset_expression, quote(NULL))) {
@@ -3276,11 +3332,31 @@ edgeR_pairwise <- function(
     )
     n_genes_before <- nrow(dge)
 
-    keep <- edgeR::filterByExpr(dge, design = prep$design)
+    keep_expr <- do.call(edgeR::filterByExpr, c(list(y = dge, design = prep$design),
+                                                filter_parameters))
+    names(keep_expr) <- rownames(dge)
+
+    # A forced gene bypasses the abundance threshold only if it was observed.
+    force_keep <- stats::setNames(rep(FALSE, nrow(dge)), rownames(dge))
+    if (length(force_keep_genes)) {
+        matched <- rownames(dge) %in% force_keep_genes
+        if (force_keep_gene_col %in% names(dge$genes)) {
+            matched <- matched | as.character(dge$genes[[force_keep_gene_col]]) %in%
+                force_keep_genes
+        }
+        force_keep[] <- matched & !keep_expr & rowSums(dge$counts) > 0
+        if (verbose && !any(matched)) {
+            warning("None of the requested force_keep_genes matched.", call. = FALSE)
+        }
+    }
+    keep <- keep_expr | force_keep
     if (!any(keep)) {
-        stop("No genes passed edgeR::filterByExpr for this comparison.")
+        stop("No genes passed filterByExpr or qualified for forced retention.")
     }
     dge <- dge[keep, , keep.lib.sizes = FALSE]
+    if (any(dge$samples$lib.size <= 0)) {
+        stop("At least one selected sample has no counts after filtering.")
+    }
     n_genes_after <- nrow(dge)
     dge <- edgeR::calcNormFactors(dge, method = "TMM")
     dge <- edgeR::estimateDisp(
@@ -3308,7 +3384,7 @@ edgeR_pairwise <- function(
     gene_annotation <- prep$genes[rownames(statistics), , drop = FALSE]
     annotation_names <- colnames(gene_annotation)
     conflicting_annotation <- annotation_names %in%
-        c(statistic_columns, "Direction")
+        c(statistic_columns, "Direction", "Passed_filterByExpr", "Forced_keep")
     annotation_names[conflicting_annotation] <- paste0(
         "annotation_",
         annotation_names[conflicting_annotation]
@@ -3316,6 +3392,8 @@ edgeR_pairwise <- function(
     colnames(gene_annotation) <- make.unique(annotation_names)
     results <- cbind(gene_annotation, statistics)
 
+    results$Passed_filterByExpr <- unname(keep_expr[rownames(results)])
+    results$Forced_keep <- unname(force_keep[rownames(results)])
     results$Direction <- "NS"
     significant <- !is.na(results$FDR) & results$FDR < fdr_cutoff
     if (logfc_cutoff == 0) {
@@ -3334,6 +3412,8 @@ edgeR_pairwise <- function(
         message("")
         message("edgeR QL analysis complete")
         message("Genes before filtering: ", n_genes_before)
+        message("Genes passing filter:   ", sum(keep_expr))
+        message("Genes force-retained:   ", sum(force_keep))
         message("Genes after filtering:  ", n_genes_after)
         message("FDR < ", fdr_cutoff, ": ", sum(significant))
         message(
@@ -3359,6 +3439,9 @@ edgeR_pairwise <- function(
         contrast = prep$contrast,
         metadata = prep$metadata,
         keep_genes = keep,
+        keep_genes_filterByExpr = keep_expr,
+        forced_keep_genes = names(force_keep)[force_keep],
+        filter_parameters = filter_parameters,
         group1 = prep$group1,
         group2 = prep$group2,
         n_group1 = prep$n_group1,

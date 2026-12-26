@@ -6,6 +6,12 @@ R entry point: R/scRNAseq_preprocessing.R
 
 Workflow guide
 
+Pairwise edgeR filtering
+
+edgeR_pairwise() supports configurable expression thresholds and optional
+force_keep_genes for specified genes with positive total counts. The
+results identify ordinary filter passes and forced retentions separately.
+
 Cell Ranger sample-level QC
 
 Use cellranger_qc_summary() with one metadata row per sample and the
