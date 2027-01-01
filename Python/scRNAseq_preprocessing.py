@@ -4772,29 +4772,37 @@ def plot_anndata_gene_umap(
     adata,
     genes,
 
+    # ----------------------------------------------------------
     # Expression source
+    # ----------------------------------------------------------
     use_raw=True,
     layer=None,
     embedding_key="X_umap",
 
+    # ----------------------------------------------------------
     # Panel layout
+    # ----------------------------------------------------------
     ncols=None,
     width_cm=4,
     height_cm=4,
     top_cm=0.9,
-    bottom_cm=0.2,
-    left_cm=0.2,
+    bottom_cm=0.5,
+    left_cm=0.5,
     right_cm=0.2,
     hspace_cm=0.6,
     wspace_cm=0.6,
 
+    # ----------------------------------------------------------
     # Cell appearance
+    # ----------------------------------------------------------
     point_size=4,
     point_alpha=0.8,
     sort_order=True,
     rasterized=False,
 
+    # ----------------------------------------------------------
     # Expression colours
+    # ----------------------------------------------------------
     cmap=None,
     zero_color="#E5E5E5",
     zero_alpha=None,
@@ -4803,33 +4811,55 @@ def plot_anndata_gene_umap(
     positive_only=False,
     shared_color_scale=False,
 
-    # UMAP coordinates
+    # ----------------------------------------------------------
+    # UMAP coordinate limits
+    # ----------------------------------------------------------
     shared_limits=True,
     xlim=None,
     ylim=None,
     axis_padding=0.05,
     equal_aspect=True,
-    show_axis=False,
 
+    # ----------------------------------------------------------
+    # UMAP axes
+    # ----------------------------------------------------------
+    show_axis=True,
+    axis_style="line",
+    axis_first_only=False,
+    axis_length=0.20,
+    axis_x=0.02,
+    axis_y=0.02,
+    axis_linewidth=0.7,
+    axis_arrow_size=7,
+    axis_fontsize=7,
+    axis_label_pad=0.035,
+    axis_color="#333333",
+
+    # ----------------------------------------------------------
     # Gene title
+    # ----------------------------------------------------------
     show_title=True,
     title_size=9,
     title_weight="normal",
     title_style="italic",
     title_pad=4,
 
+    # ----------------------------------------------------------
     # Colour bar
+    # ----------------------------------------------------------
     colorbar=True,
     colorbar_width_cm=0.15,
     colorbar_gap_cm=0.12,
     colorbar_space_cm=0.8,
-    colorbar_height=0.55,
+    colorbar_height=0.60,
     colorbar_tick_size=7,
     colorbar_n_ticks=3,
     colorbar_label=None,
     colorbar_label_size=7,
 
+    # ----------------------------------------------------------
     # Output
+    # ----------------------------------------------------------
     save=None,
     dpi=600,
     transparent=True,
@@ -4893,9 +4923,28 @@ def plot_anndata_gene_umap(
     axis_padding : float
         Fraction of the coordinate range added to each end of automatic limits.
     equal_aspect : bool
-        Use the same physical scale for both coordinate dimensions.
+        Expand one coordinate range, even for explicit bounds, to preserve
+        equal units on both axes at the requested physical panel dimensions.
     show_axis : bool
-        Display UMAP1 and UMAP2 labels and axis lines without ticks.
+        Show labelled UMAP axes by default. Set False to hide them.
+    axis_style : {"line", "arrow"}
+        Draw left and bottom lines without ticks or a pair of direction arrows.
+    axis_first_only : bool
+        When axes are enabled, restrict them to the first gene panel.
+    axis_length : float
+        Arrow length as a fraction of the corresponding panel dimension.
+    axis_x, axis_y : float
+        Arrow origin in panel fractions measured from the lower left.
+    axis_linewidth : float
+        Width of axis lines or arrow shafts in points.
+    axis_arrow_size : float
+        Matplotlib arrowhead mutation scale in points.
+    axis_fontsize : float
+        Size of the UMAP1 and UMAP2 labels in points.
+    axis_label_pad : float
+        Distance between arrows and labels in panel fractions.
+    axis_color : colour
+        Matplotlib colour used for axis lines, arrows and labels.
     show_title : bool
         Label each panel with its gene name.
     title_size, title_pad : float
@@ -4910,8 +4959,8 @@ def plot_anndata_gene_umap(
         Fraction of panel height occupied by the bar, greater than zero and at most one.
     colorbar_tick_size : float
         Tick label size in points.
-    colorbar_n_ticks : int
-        Maximum number of tick intervals requested from MaxNLocator.
+    colorbar_n_ticks : int or None
+        Number of evenly spaced ticks. None uses automatic tick placement.
     colorbar_label : str or None
         Optional label applied to each colour bar.
     colorbar_label_size : float
@@ -4925,7 +4974,8 @@ def plot_anndata_gene_umap(
     show : bool
         Display the figure after any export.
     verbose : bool
-        Print source, expression summaries, colour limits and export details.
+        Print expression summaries, limits, measured panel and figure sizes
+        in centimetres, and the saved path when applicable.
 
     Returns
     -------
@@ -4948,16 +4998,22 @@ def plot_anndata_gene_umap(
     # ==========================================================
 
     if isinstance(genes, str):
+
         genes = [genes]
 
     else:
+
         genes = list(genes)
 
     if len(genes) == 0:
-        raise ValueError("Please provide at least one gene.")
+        raise ValueError(
+            "Please provide at least one gene."
+        )
 
     if len(genes) != len(set(genes)):
-        raise ValueError("Duplicated gene names detected.")
+        raise ValueError(
+            "Duplicated gene names detected."
+        )
 
     if embedding_key not in adata.obsm:
         raise ValueError(
@@ -4969,12 +5025,23 @@ def plot_anndata_gene_umap(
             "width_cm and height_cm must be positive."
         )
 
+    if axis_style not in ["line", "arrow"]:
+        raise ValueError(
+            "axis_style must be 'line' or 'arrow'."
+        )
+
     if not 0 < colorbar_height <= 1:
         raise ValueError(
             "colorbar_height must be between 0 and 1."
         )
 
+    if axis_padding < 0:
+        raise ValueError(
+            "axis_padding must be non-negative."
+        )
+
     if zero_alpha is None:
+
         zero_alpha = point_alpha
 
     # ==========================================================
@@ -4989,7 +5056,9 @@ def plot_anndata_gene_umap(
             )
 
         expression_source = adata
+
         gene_names = adata.var_names
+
         source_name = f"adata.layers['{layer}']"
 
     elif use_raw:
@@ -5001,14 +5070,22 @@ def plot_anndata_gene_umap(
             )
 
         expression_source = adata.raw
+
         gene_names = adata.raw.var_names
+
         source_name = "adata.raw.X"
 
     else:
 
         expression_source = adata
+
         gene_names = adata.var_names
+
         source_name = "adata.X"
+
+    # ----------------------------------------------------------
+    # Check gene availability
+    # ----------------------------------------------------------
 
     missing_genes = [
         gene for gene in genes
@@ -5017,7 +5094,8 @@ def plot_anndata_gene_umap(
 
     if missing_genes:
         raise ValueError(
-            f"Genes not found in {source_name}: {missing_genes}"
+            f"Genes not found in {source_name}: "
+            f"{missing_genes}"
         )
 
     if not gene_names.is_unique:
@@ -5030,10 +5108,14 @@ def plot_anndata_gene_umap(
     # ==========================================================
 
     coordinates = np.asarray(
-        adata.obsm[embedding_key]
+        adata.obsm[embedding_key],
+        dtype=float
     )
 
-    if coordinates.ndim != 2 or coordinates.shape[1] < 2:
+    if (
+        coordinates.ndim != 2
+        or coordinates.shape[1] < 2
+    ):
         raise ValueError(
             "UMAP embedding must contain at least two dimensions."
         )
@@ -5083,7 +5165,8 @@ def plot_anndata_gene_umap(
             )
 
         if not np.any(
-            np.isfinite(expression) & valid_coordinates
+            np.isfinite(expression) &
+            valid_coordinates
         ):
             raise ValueError(
                 f"No valid expression values for {gene}."
@@ -5092,7 +5175,7 @@ def plot_anndata_gene_umap(
         expression_dict[gene] = expression
 
     # ==========================================================
-    # 5. Define default expression colour map
+    # 5. Define expression colour map
     # ==========================================================
 
     if cmap is None:
@@ -5183,12 +5266,77 @@ def plot_anndata_gene_umap(
     # 7. Determine expression colour limits
     # ==========================================================
 
+    def calculate_expression_limits(
+        values,
+        gene=None
+    ):
+
+        values = np.asarray(values)
+
+        values = values[
+            np.isfinite(values)
+        ]
+
+        lower = resolve_limit(
+            values,
+            vmin,
+            gene=gene,
+            positive_only=positive_only,
+            upper=False
+        )
+
+        upper = resolve_limit(
+            values,
+            vmax,
+            gene=gene,
+            positive_only=positive_only,
+            upper=True
+        )
+
+        current_vmax = (
+            vmax[gene]
+            if isinstance(vmax, dict)
+            else vmax
+        )
+
+        # ------------------------------------------------------
+        # Handle sparsely expressed genes
+        # ------------------------------------------------------
+
+        if upper <= lower:
+
+            if (
+                isinstance(current_vmax, str)
+                or current_vmax is None
+            ):
+
+                upper = float(np.max(values))
+
+                if upper <= lower:
+
+                    upper = lower + 1.0
+
+            else:
+
+                raise ValueError(
+                    f"vmax must exceed vmin for {gene}."
+                )
+
+        if not np.isfinite([lower, upper]).all():
+            raise ValueError(
+                f"Invalid colour limits for {gene}."
+            )
+
+        return lower, upper
+
     expression_limits = {}
 
     if shared_color_scale:
 
-        if isinstance(vmin, dict) or isinstance(vmax, dict):
-
+        if (
+            isinstance(vmin, dict)
+            or isinstance(vmax, dict)
+        ):
             raise ValueError(
                 "Gene-specific limits cannot be combined "
                 "with shared_color_scale=True."
@@ -5201,104 +5349,23 @@ def plot_anndata_gene_umap(
             ]
         )
 
-        global_min = resolve_limit(
-            pooled_expression,
-            vmin,
-            positive_only=positive_only,
-            upper=False
+        global_limits = calculate_expression_limits(
+            pooled_expression
         )
-
-        global_max = resolve_limit(
-            pooled_expression,
-            vmax,
-            positive_only=positive_only,
-            upper=True
-        )
-
-        # Handle sparse expression or all-zero genes
-
-        if global_max <= global_min:
-
-            if isinstance(vmax, str) or vmax is None:
-
-                global_max = float(
-                    np.nanmax(
-                        pooled_expression[
-                            np.isfinite(pooled_expression)
-                        ]
-                    )
-                )
-
-                if global_max <= global_min:
-                    global_max = global_min + 1.0
-
-            else:
-
-                raise ValueError(
-                    "vmax must be greater than vmin."
-                )
 
         for gene in genes:
 
-            expression_limits[gene] = (
-                global_min,
-                global_max
-            )
+            expression_limits[gene] = global_limits
 
     else:
 
         for gene in genes:
 
-            expression = expression_dict[gene][
-                valid_coordinates
-            ]
-
-            gene_min = resolve_limit(
-                expression,
-                vmin,
-                gene=gene,
-                positive_only=positive_only,
-                upper=False
-            )
-
-            gene_max = resolve_limit(
-                expression,
-                vmax,
-                gene=gene,
-                positive_only=positive_only,
-                upper=True
-            )
-
-            # Handle genes with sparse expression
-
-            gene_vmax = (
-                vmax[gene]
-                if isinstance(vmax, dict)
-                else vmax
-            )
-
-            if gene_max <= gene_min:
-
-                if isinstance(gene_vmax, str) or gene_vmax is None:
-
-                    gene_max = float(
-                        np.max(
-                            expression[np.isfinite(expression)]
-                        )
-                    )
-
-                    if gene_max <= gene_min:
-                        gene_max = gene_min + 1.0
-
-                else:
-
-                    raise ValueError(
-                        f"vmax must exceed vmin for {gene}."
-                    )
-
             expression_limits[gene] = (
-                gene_min,
-                gene_max
+                calculate_expression_limits(
+                    expression_dict[gene][valid_coordinates],
+                    gene=gene
+                )
             )
 
     # ==========================================================
@@ -5318,7 +5385,9 @@ def plot_anndata_gene_umap(
                 valid_coordinates
             ]
 
-            positive = expression[expression > 0]
+            positive = expression[
+                expression > 0
+            ]
 
             summary.append({
 
@@ -5364,48 +5433,116 @@ def plot_anndata_gene_umap(
     # 9. Determine UMAP coordinate limits
     # ==========================================================
 
-    def get_axis_limits(values, padding):
+    def get_umap_limits(
+        x_values,
+        y_values,
+        padding=0.05,
+        xlim=None,
+        ylim=None
+    ):
 
-        values = values[np.isfinite(values)]
-
-        lower = np.min(values)
-        upper = np.max(values)
-
-        value_range = upper - lower
-
-        if value_range <= 0:
-            value_range = 1.0
-
-        return (
-            lower - padding * value_range,
-            upper + padding * value_range
+        valid = (
+            np.isfinite(x_values) &
+            np.isfinite(y_values)
         )
+
+        x_values = x_values[valid]
+        y_values = y_values[valid]
+
+        # ------------------------------------------------------
+        # Original coordinate limits
+        # ------------------------------------------------------
+
+        xmin = float(np.min(x_values))
+        xmax = float(np.max(x_values))
+
+        ymin = float(np.min(y_values))
+        ymax = float(np.max(y_values))
+
+        x_range = max(xmax - xmin, 1e-8)
+        y_range = max(ymax - ymin, 1e-8)
+
+        # ------------------------------------------------------
+        # Add coordinate padding
+        # ------------------------------------------------------
+
+        if xlim is None:
+
+            xmin -= padding * x_range
+            xmax += padding * x_range
+
+        else:
+
+            xmin, xmax = map(float, xlim)
+
+        if ylim is None:
+
+            ymin -= padding * y_range
+            ymax += padding * y_range
+
+        else:
+
+            ymin, ymax = map(float, ylim)
+
+        if xmax <= xmin or ymax <= ymin:
+            raise ValueError(
+                "Invalid UMAP coordinate limits."
+            )
+
+        # ------------------------------------------------------
+        # Preserve physical aspect ratio
+        # ------------------------------------------------------
+
+        if equal_aspect:
+
+            x_center = (xmin + xmax) / 2
+            y_center = (ymin + ymax) / 2
+
+            x_range = xmax - xmin
+            y_range = ymax - ymin
+
+            panel_ratio = width_cm / height_cm
+
+            # Expand the shorter coordinate dimension
+
+            if x_range / y_range > panel_ratio:
+
+                y_range = x_range / panel_ratio
+
+            else:
+
+                x_range = y_range * panel_ratio
+
+            xmin = x_center - x_range / 2
+            xmax = x_center + x_range / 2
+
+            ymin = y_center - y_range / 2
+            ymax = y_center + y_range / 2
+
+        return (xmin, xmax), (ymin, ymax)
+
+    # ----------------------------------------------------------
+    # Shared coordinate limits across genes
+    # ----------------------------------------------------------
 
     if shared_limits:
 
-        shared_xlim = (
-            xlim if xlim is not None
-            else get_axis_limits(
-                x[valid_coordinates],
-                axis_padding
-            )
-        )
-
-        shared_ylim = (
-            ylim if ylim is not None
-            else get_axis_limits(
-                y[valid_coordinates],
-                axis_padding
-            )
+        shared_xlim, shared_ylim = get_umap_limits(
+            x,
+            y,
+            padding=axis_padding,
+            xlim=xlim,
+            ylim=ylim
         )
 
     # ==========================================================
-    # 10. Calculate figure dimensions in centimetres
+    # 10. Calculate physical figure dimensions
     # ==========================================================
 
     n_genes = len(genes)
 
     if ncols is None:
+
         ncols = n_genes
 
     if not isinstance(ncols, int) or ncols < 1:
@@ -5417,7 +5554,9 @@ def plot_anndata_gene_umap(
 
     nrows = math.ceil(n_genes / ncols)
 
-    # Additional width for colour bars
+    # ----------------------------------------------------------
+    # Additional space for colour bars
+    # ----------------------------------------------------------
 
     if colorbar:
 
@@ -5438,6 +5577,10 @@ def plot_anndata_gene_umap(
     panel_height_cm = (
         height_cm + top_cm
     )
+
+    # ----------------------------------------------------------
+    # Total figure dimensions
+    # ----------------------------------------------------------
 
     fig_width_cm = (
         left_cm
@@ -5460,7 +5603,8 @@ def plot_anndata_gene_umap(
         figsize=(
             fig_width_cm / 2.54,
             fig_height_cm / 2.54
-        )
+        ),
+        layout="none"
     )
 
     axes = []
@@ -5475,7 +5619,7 @@ def plot_anndata_gene_umap(
         col = i % ncols
 
         # ------------------------------------------------------
-        # Panel position
+        # Panel position in centimetres
         # ------------------------------------------------------
 
         x0_cm = (
@@ -5489,10 +5633,18 @@ def plot_anndata_gene_umap(
             - row * hspace_cm
         )
 
+        # ------------------------------------------------------
+        # Fixed physical dimensions of UMAP plotting area
+        # ------------------------------------------------------
+
         ax = fig.add_axes([
+
             x0_cm / fig_width_cm,
+
             y0_cm / fig_height_cm,
+
             width_cm / fig_width_cm,
+
             height_cm / fig_height_cm
         ])
 
@@ -5556,7 +5708,9 @@ def plot_anndata_gene_umap(
         # Sort cells by expression
         # ------------------------------------------------------
 
-        indices = np.where(expression_mask)[0]
+        indices = np.where(
+            expression_mask
+        )[0]
 
         if sort_order:
 
@@ -5591,43 +5745,43 @@ def plot_anndata_gene_umap(
             zorder=2
         )
 
-        # ------------------------------------------------------
-        # Coordinate limits
-        # ------------------------------------------------------
+        # ======================================================
+        # 13. Apply coordinate limits and fixed panel dimensions
+        # ======================================================
 
         if shared_limits:
 
-            ax.set_xlim(shared_xlim)
-            ax.set_ylim(shared_ylim)
+            current_xlim = shared_xlim
+            current_ylim = shared_ylim
 
         else:
 
-            ax.set_xlim(
-                xlim if xlim is not None
-                else get_axis_limits(
-                    x[valid],
-                    axis_padding
-                )
+            current_xlim, current_ylim = get_umap_limits(
+                x[valid],
+                y[valid],
+                padding=axis_padding,
+                xlim=xlim,
+                ylim=ylim
             )
 
-            ax.set_ylim(
-                ylim if ylim is not None
-                else get_axis_limits(
-                    y[valid],
-                    axis_padding
-                )
-            )
+        ax.set_xlim(current_xlim)
+        ax.set_ylim(current_ylim)
 
-        if equal_aspect:
+        # Keep the exact physical dimensions specified above.
+        # Coordinate ranges have already been adjusted to
+        # preserve the embedding geometry.
 
-            ax.set_aspect(
-                "equal",
-                adjustable="box"
-            )
+        ax.set_aspect("auto")
 
-        # ------------------------------------------------------
-        # Gene title
-        # ------------------------------------------------------
+        ax.set_box_aspect(
+            height_cm / width_cm
+        )
+
+        ax.set_autoscale_on(False)
+
+        # ======================================================
+        # 14. Gene title
+        # ======================================================
 
         if show_title:
 
@@ -5642,39 +5796,190 @@ def plot_anndata_gene_umap(
                 pad=title_pad
             )
 
-        # ------------------------------------------------------
-        # UMAP axes
-        # ------------------------------------------------------
+        # ======================================================
+        # 15. UMAP axes
+        # ======================================================
 
-        if show_axis:
+        ax.grid(False)
 
-            ax.set_xlabel(
-                "UMAP1",
-                fontsize=8
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+        draw_axis = (
+            show_axis
+            and (
+                not axis_first_only
+                or i == 0
             )
+        )
 
-            ax.set_ylabel(
-                "UMAP2",
-                fontsize=8
-            )
+        # ------------------------------------------------------
+        # No axes
+        # ------------------------------------------------------
 
-            ax.set_xticks([])
-            ax.set_yticks([])
+        if not draw_axis:
+
+            ax.set_axis_off()
+
+        # ------------------------------------------------------
+        # Conventional UMAP axes
+        # ------------------------------------------------------
+
+        elif axis_style == "line":
 
             ax.spines["top"].set_visible(False)
             ax.spines["right"].set_visible(False)
 
-            ax.spines["left"].set_linewidth(0.6)
-            ax.spines["bottom"].set_linewidth(0.6)
+            ax.spines["bottom"].set_visible(True)
+            ax.spines["left"].set_visible(True)
 
-        else:
+            ax.spines["bottom"].set_linewidth(
+                axis_linewidth
+            )
+
+            ax.spines["left"].set_linewidth(
+                axis_linewidth
+            )
+
+            ax.spines["bottom"].set_color(
+                axis_color
+            )
+
+            ax.spines["left"].set_color(
+                axis_color
+            )
+
+            ax.set_xlabel(
+                "UMAP1",
+                fontsize=axis_fontsize,
+                color=axis_color,
+                labelpad=2
+            )
+
+            ax.set_ylabel(
+                "UMAP2",
+                fontsize=axis_fontsize,
+                color=axis_color,
+                labelpad=2
+            )
+
+            ax.tick_params(
+                axis="both",
+                length=0,
+                width=0
+            )
+
+        # ------------------------------------------------------
+        # Directional arrow axes
+        # ------------------------------------------------------
+
+        elif axis_style == "arrow":
 
             ax.set_axis_off()
 
-        ax.grid(False)
+            arrowprops = dict(
+                arrowstyle="-|>",
+                color=axis_color,
+                linewidth=axis_linewidth,
+                mutation_scale=axis_arrow_size,
+                shrinkA=0,
+                shrinkB=0
+            )
+
+            # UMAP1 arrow
+
+            ax.annotate(
+
+                "",
+
+                xy=(
+                    axis_x + axis_length,
+                    axis_y
+                ),
+
+                xytext=(
+                    axis_x,
+                    axis_y
+                ),
+
+                xycoords="axes fraction",
+                textcoords="axes fraction",
+
+                arrowprops=arrowprops,
+                annotation_clip=False,
+                zorder=10
+            )
+
+            # UMAP2 arrow
+
+            ax.annotate(
+
+                "",
+
+                xy=(
+                    axis_x,
+                    axis_y + axis_length
+                ),
+
+                xytext=(
+                    axis_x,
+                    axis_y
+                ),
+
+                xycoords="axes fraction",
+                textcoords="axes fraction",
+
+                arrowprops=arrowprops,
+                annotation_clip=False,
+                zorder=10
+            )
+
+            # UMAP1 label
+
+            ax.text(
+
+                axis_x + axis_length / 2,
+                axis_y - axis_label_pad,
+
+                "UMAP1",
+
+                transform=ax.transAxes,
+
+                ha="center",
+                va="top",
+
+                fontsize=axis_fontsize,
+                color=axis_color,
+
+                clip_on=False,
+                zorder=10
+            )
+
+            # UMAP2 label
+
+            ax.text(
+
+                axis_x - axis_label_pad,
+                axis_y + axis_length / 2,
+
+                "UMAP2",
+
+                transform=ax.transAxes,
+
+                ha="right",
+                va="center",
+
+                rotation=90,
+
+                fontsize=axis_fontsize,
+                color=axis_color,
+
+                clip_on=False,
+                zorder=10
+            )
 
         # ======================================================
-        # 13. Colour bar
+        # 16. Colour bar
         # ======================================================
 
         if colorbar:
@@ -5693,6 +5998,9 @@ def plot_anndata_gene_umap(
                 y0_cm
                 + (height_cm - cbar_height_cm) / 2
             )
+
+            # Independent colour bar axes.
+            # This prevents shrinking of the UMAP panel.
 
             cax = fig.add_axes([
 
@@ -5729,11 +6037,22 @@ def plot_anndata_gene_umap(
                 pad=2
             )
 
-            cbar.locator = MaxNLocator(
-                nbins=colorbar_n_ticks
-            )
+            # Colour bar tick positions
 
-            cbar.update_ticks()
+            if colorbar_n_ticks is not None:
+
+                ticks = np.linspace(
+                    gene_min,
+                    gene_max,
+                    colorbar_n_ticks
+                )
+
+                cbar.set_ticks(ticks)
+
+                cbar.set_ticklabels([
+                    f"{value:.2g}"
+                    for value in ticks
+                ])
 
             if colorbar_label is not None:
 
@@ -5744,7 +6063,46 @@ def plot_anndata_gene_umap(
                 )
 
     # ==========================================================
-    # 14. Save figure
+    # 17. Verify physical plotting dimensions
+    # ==========================================================
+
+    fig.canvas.draw()
+
+    if verbose:
+
+        print("\n" + "=" * 70)
+        print("Actual UMAP panel dimensions")
+        print("=" * 70)
+
+        for gene, ax in zip(genes, axes):
+
+            bbox = (
+                ax.get_window_extent()
+                .transformed(
+                    fig.dpi_scale_trans.inverted()
+                )
+            )
+
+            actual_width = bbox.width * 2.54
+
+            actual_height = bbox.height * 2.54
+
+            print(
+                f"{gene}: "
+                f"{actual_width:.3f} × "
+                f"{actual_height:.3f} cm | "
+                f"Ratio = "
+                f"{actual_width / actual_height:.3f}"
+            )
+
+        print(
+            f"Total figure dimensions: "
+            f"{fig_width_cm:.3f} × "
+            f"{fig_height_cm:.3f} cm"
+        )
+
+    # ==========================================================
+    # 18. Save figure
     # ==========================================================
 
     if save is not None:
@@ -5756,31 +6114,48 @@ def plot_anndata_gene_umap(
             exist_ok=True
         )
 
-        fig.savefig(
-            save,
-            dpi=dpi,
-            transparent=transparent,
-            facecolor="none" if transparent else "white"
-        )
+        # Preserve exact PDF dimensions.
+        # Avoid automatic tight bounding-box cropping.
+
+        with mpl.rc_context({
+            "savefig.bbox": None,
+            "pdf.fonttype": 42,
+            "ps.fonttype": 42
+        }):
+
+            fig.savefig(
+
+                save,
+
+                dpi=dpi,
+
+                transparent=transparent,
+
+                facecolor=(
+                    "none"
+                    if transparent
+                    else "white"
+                ),
+
+                bbox_inches=None
+            )
 
         if verbose:
 
             print(f"Saved: {save}")
 
-            print(
-                f"Figure dimensions: "
-                f"{fig_width_cm:.2f} × "
-                f"{fig_height_cm:.2f} cm"
-            )
-
     # ==========================================================
-    # 15. Show and return
+    # 19. Show and return
     # ==========================================================
 
     if show:
+
         plt.show()
 
-    return fig, np.asarray(axes, dtype=object)
+    return fig, np.asarray(
+        axes,
+        dtype=object
+    )
 
 
 def plot_adata_stacked_bar(

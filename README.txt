@@ -86,8 +86,15 @@ a layer to override both. For comparable colour values across panels, use
 
     fig, axes = plot_anndata_gene_umap(
         adata, ["Cd74", "H2-Ab1"], use_raw=False,
+        axis_style="arrow", axis_first_only=True,
         shared_color_scale=True, vmax="p99.5",
     )
+
+This example shows arrows only on the first panel. The default draws labelled
+lines on every panel. Set show_axis=False to hide axes. Pass title, colour bar
+and export options by keyword because the new axis controls precede them.
+Set width_cm and height_cm per panel. Equal scaling may expand a coordinate
+range. Verbose output reports measured sizes and PDF export keeps the margins.
 
 The default GENE_UMAP_COLORS gradient runs from light to dark purple.
 By default each gene has its own colour limits and zeros appear in grey.

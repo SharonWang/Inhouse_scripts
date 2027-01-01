@@ -599,10 +599,21 @@ colour scale so a given colour represents the same expression value.
 ```python
 fig, axes = plot_anndata_gene_umap(
     adata, ["Cd74", "H2-Ab1"], use_raw=False, ncols=2,
+    axis_style="arrow", axis_first_only=True,
     shared_color_scale=True, vmax="p99.5", rasterized=True,
     save="outputs/marker_umaps.pdf",
 )
 ```
+
+The example draws direction arrows on the first panel only. By default,
+each panel has labelled axis lines. Use `show_axis=False` for the previous
+axis-free appearance. Pass title, colour bar and export options by keyword
+because the new axis settings precede them in the function signature.
+
+Set `width_cm` and `height_cm` for the plotting area of each gene. With
+`equal_aspect=True`, the function expands one coordinate range as needed
+to preserve equal scaling, even with explicit limits. Verbose output reports
+measured panel sizes. PDF export keeps the full layout without tight cropping.
 
 Specifying `layer="log1p"` overrides `use_raw`. For genes with different
 expression ranges, leave `shared_color_scale=False` to scale each panel

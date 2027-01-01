@@ -4,6 +4,15 @@ This file records changes to the reusable in-house single-cell RNA-seq
 preprocessing pipelines. All project files are maintained under
 `D:/Xiaonan/CODEX_projects/Inhouse_scripts/Inhouse_scripts`.
 
+## Python gene UMAP axes and figure dimensions
+
+- Updated `plot_anndata_gene_umap()` in place with line and arrow axes,
+  first-panel placement, equal coordinate scaling and measured panel sizes.
+- Enabled axes by default, increased bottom and left margins to 0.5 cm
+  and changed relative colour bar height to 0.60. Added evenly spaced ticks
+  and preserved the full figure dimensions on export.
+- Updated the docstring and both READMEs with axis options and usage examples.
+
 ## Python gene expression UMAPs
 
 - Added `plot_anndata_gene_umap()` for single-gene and multi-gene panels
