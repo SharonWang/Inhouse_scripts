@@ -80,6 +80,19 @@ Plotting
 
 Use plot_anndata_group_umap() for embeddings, plot_adata_stacked_bar() for composition, and plot_seurat_violins() for exploratory cell-level expression. Use plot_gene_expression_by_age() for donor means or plot_at2_age_cell_style() for sample-level AT2 abundance. trim_axs() removes unused subplot axes.
 
+Use plot_gene_violin_with_stats() with log-normalized adata.raw.X and
+Seaborn 0.13 or newer. Omit diet_col to colour cells by cell type alone.
+For independent replicates, use unique IDs across conditions, for example
+
+    fig, ax, plot_df, stats_df = plot_gene_violin_with_stats(
+        adata, "Cd74", celltype_col="CellType", diet_col="Diet",
+        replicate_col="MouseID", comparisons=[("LFD", "HFD")],
+    )
+
+Violins show cells. Two-sided Mann-Whitney U tests compare replicate means
+within each cell type. P values are unadjusted and missing if either group
+has fewer than two replicates. DIET_COLORS supplies LFD, NCD and HFD colours.
+
 R bulk RNA-seq workflow
 
 featureCounts + sample metadata → alignment and sample QC → define contrast

@@ -31,6 +31,7 @@ __all__ = [
     "AT2_AGE_GROUP_COLORS",
     "CELLRANGER_QC_COLORS",
     "CELLRANGER_QC_REFERENCE_COLORS",
+    "DIET_COLORS",
     "MHCII_GROUP_COLORS",
     "WT_CKO_COLORS",
     "aggregate_pseudobulk_counts",
@@ -46,6 +47,7 @@ __all__ = [
     "plot_adata_stacked_bar",
     "plot_anndata_group_umap",
     "plot_gene_expression_by_age",
+    "plot_gene_violin_with_stats",
     "plot_seurat_violins",
     "read_one_gsm",
     "quick_umap",
@@ -82,6 +84,14 @@ AT2_AGE_GROUP_COLORS = {
     "Old": "#D98973",
 }
 """Reusable colour mapping for young- and old-age AT2 comparisons."""
+
+
+DIET_COLORS = {
+    "LFD": "#8FB9C9",
+    "NCD": "#D89AA8",
+    "HFD": "#86B29E",
+}
+"""Reusable diet colours for condition-level expression plots."""
 
 
 MHCII_GROUP_COLORS = {
@@ -5597,6 +5607,948 @@ def plot_seurat_violins(
     if return_data:
         return stats_df, fig, axes_flat, expression_df
     return stats_df, fig, axes_flat
+
+
+def plot_gene_violin_with_stats(
+    adata,
+    gene,
+    celltype_col="CellType",
+    diet_col=None,
+    replicate_col=None,
+
+    # Category order
+    diet_order=None,
+    celltype_order=None,
+
+    # Statistical comparisons
+    comparisons=None,
+
+    # Appearance
+    palette=None,
+    celltype_palette=None,
+    figsize=(8.5, 4.8),
+    inner="box",
+    cut=0,
+    linewidth=0.8,
+    title=None,
+
+    # Font sizes
+    title_size=14,
+    axis_label_size=12,
+    xtick_size=11,
+    ytick_size=10,
+    legend_title_size=11,
+    legend_text_size=10,
+    stats_text_size=8,
+
+    # Statistical annotation
+    use_stars=False,
+    bracket_linewidth=0.8,
+    bracket_spacing=0.11,
+    show_points=False,
+
+    # Output
+    save=None,
+) -> tuple[Figure, Axes, pd.DataFrame, pd.DataFrame]:
+    """Plot cell-level expression and compare independent biological replicates.
+
+    Parameters
+    ----------
+    adata : AnnData
+        Cells with log-normalized expression in dense or sparse raw.X and
+        grouping annotations in obs.
+    gene : str
+        Exact unique feature name in adata.raw.var_names.
+    celltype_col : str
+        Observation column defining the cell types along the horizontal axis.
+    diet_col : str or None
+        Experimental condition column. Omit to plot by cell type alone.
+    replicate_col : str or None
+        Biological replicate ID column required for comparisons. Each ID
+        must belong to only one condition across retained cells.
+    diet_order : sequence of str or None
+        Conditions to keep in display order. For Diet containing only LFD,
+        NCD or HFD, use that order by default. Otherwise use categorical
+        order or first appearance.
+    celltype_order : sequence of str or None
+        Cell types to retain in display order. Defaults to categorical
+        order or first appearance. Unobserved labels are omitted.
+    comparisons : iterable of pairs of str or None
+        Condition pairs to test within each cell type. Omit to skip tests.
+        Ignored when fewer than two conditions remain.
+    palette : dict, sequence, str or None
+        Seaborn colours for conditions or, with one condition, cell types.
+        Defaults to DIET_COLORS for known diets and Set2 for other conditions.
+    celltype_palette : dict, sequence, str or None
+        Single-condition override. Without an applicable palette, use
+        categorical colours from adata.uns when available, otherwise Set2.
+    figsize : tuple of float
+        Figure width and height in inches.
+    inner : str or None
+        Summary inside each violin, e.g. "box" or None.
+    cut : float
+        Density extension beyond observed values in bandwidth units.
+    linewidth : float
+        Violin outline width in points.
+    title : str or None
+        Heading, defaulting to the gene name.
+    title_size : float
+        Heading size in points.
+    axis_label_size : float
+        Expression axis label size in points.
+    xtick_size, ytick_size : float
+        Horizontal and vertical tick label sizes in points, respectively.
+    legend_title_size, legend_text_size : float
+        Legend heading and entry sizes in points, respectively.
+    stats_text_size : float
+        Comparison annotation size in points.
+    use_stars : bool
+        Display significance stars instead of numeric unadjusted P values.
+    bracket_linewidth : float
+        Comparison bracket width in points.
+    bracket_spacing : float
+        Vertical bracket spacing as a fraction of the expression range.
+    show_points : bool
+        Overlay jittered individual cells.
+    save : str or Path or None
+        Optional output path. Create parent directories and save at 600 dpi
+        before displaying the figure.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        Displayed figure.
+    ax : matplotlib.axes.Axes
+        Axis containing the violins and any comparison brackets.
+    plot_df : pandas.DataFrame
+        Selected observation columns and Expression, one row per retained
+        cell with complete annotations and finite expression.
+    stats_df : pandas.DataFrame
+        Gene, CellType, Group1, Group2, replicate counts N1 and N2, P_value
+        and Significance per comparison. Empty when tests are disabled.
+
+    Raises
+    ------
+    ValueError
+        If expression, annotations, selections, colours or comparisons are
+        invalid, or replicate IDs span conditions during testing.
+
+    Notes
+    -----
+    Requires seaborn >= 0.13. Two-sided Mann-Whitney U tests use one mean
+    per biological replicate within each cell type. P values are unadjusted
+    and missing if either group has fewer than two replicates.
+    """
+    import seaborn as sns
+    from scipy.stats import mannwhitneyu
+
+    # ==========================================================
+    # 1. Check input
+    # ==========================================================
+
+    if adata.raw is None:
+        raise ValueError("adata.raw is not available.")
+
+    if gene not in adata.raw.var_names:
+        raise ValueError(
+            f"{gene} not found in adata.raw.var_names."
+        )
+
+    required_cols = [celltype_col]
+
+    if diet_col is not None:
+        required_cols.append(diet_col)
+
+    if replicate_col is not None:
+        required_cols.append(replicate_col)
+
+    if len(set(required_cols)) != len(required_cols):
+        raise ValueError(
+            "Please specify distinct metadata columns."
+        )
+
+    missing_cols = [
+        c for c in required_cols
+        if c not in adata.obs.columns
+    ]
+
+    if missing_cols:
+        raise ValueError(
+            f"Missing columns in adata.obs: {missing_cols}"
+        )
+
+    # ==========================================================
+    # 2. Extract gene expression from adata.raw
+    # ==========================================================
+
+    X = adata.raw[:, gene].X
+
+    if sparse.issparse(X):
+        expression = X.toarray().ravel()
+    else:
+        expression = np.asarray(X).ravel()
+
+    if len(expression) != adata.n_obs:
+        raise ValueError(
+            f"{gene} must correspond to exactly one feature."
+        )
+
+    # ==========================================================
+    # 3. Prepare plotting dataframe
+    # ==========================================================
+
+    plot_df = adata.obs[required_cols].copy()
+
+    plot_df["Expression"] = expression
+
+    plot_df = plot_df.dropna(
+        subset=required_cols + ["Expression"]
+    ).copy()
+
+    plot_df = plot_df[
+        np.isfinite(plot_df["Expression"])
+    ].copy()
+
+    plot_df[celltype_col] = (
+        plot_df[celltype_col].astype(str)
+    )
+
+    if diet_col is not None:
+
+        plot_df[diet_col] = (
+            plot_df[diet_col].astype(str)
+        )
+
+    if replicate_col is not None:
+
+        plot_df[replicate_col] = (
+            plot_df[replicate_col].astype(str)
+        )
+
+    # ==========================================================
+    # 4. Determine cell type order
+    # ==========================================================
+
+    if celltype_order is None:
+
+        original = adata.obs[celltype_col]
+
+        if isinstance(
+            original.dtype,
+            pd.CategoricalDtype
+        ):
+
+            celltype_order = [
+                str(x)
+                for x in original.cat.categories
+            ]
+
+        else:
+
+            celltype_order = list(
+                plot_df[celltype_col].unique()
+            )
+
+    # Retain observed cell types only
+
+    celltype_order = list(dict.fromkeys(
+        str(ct)
+        for ct in celltype_order
+        if str(ct) in plot_df[celltype_col].unique()
+    ))
+
+    if not celltype_order:
+        raise ValueError(
+            "No matching cell types found."
+        )
+
+    plot_df = plot_df[
+        plot_df[celltype_col].isin(celltype_order)
+    ].copy()
+
+    # ==========================================================
+    # 5. Determine experimental condition order
+    # ==========================================================
+
+    if diet_col is not None:
+
+        if diet_order is None:
+
+            original_diet = adata.obs[diet_col]
+
+            observed_diets = set(
+                plot_df[diet_col].unique()
+            )
+
+            # Default diet order
+
+            if (
+                diet_col == "Diet"
+                and observed_diets.issubset(
+                    {"LFD", "NCD", "HFD"}
+                )
+            ):
+
+                diet_order = [
+                    "LFD",
+                    "NCD",
+                    "HFD"
+                ]
+
+            elif isinstance(
+                original_diet.dtype,
+                pd.CategoricalDtype
+            ):
+
+                diet_order = [
+                    str(x)
+                    for x in original_diet.cat.categories
+                ]
+
+            else:
+
+                diet_order = list(
+                    plot_df[diet_col].unique()
+                )
+
+        diet_order = list(dict.fromkeys(
+            str(d)
+            for d in diet_order
+            if str(d) in plot_df[diet_col].unique()
+        ))
+
+        if not diet_order:
+            raise ValueError(
+                f"No matching groups found in {diet_col}."
+            )
+
+        plot_df = plot_df[
+            plot_df[diet_col].isin(diet_order)
+        ].copy()
+
+        plot_df[diet_col] = pd.Categorical(
+            plot_df[diet_col],
+            categories=diet_order,
+            ordered=True
+        )
+
+    else:
+
+        diet_order = []
+
+    # Remove cell types absent after condition filtering
+
+    celltype_order = [
+        ct for ct in celltype_order
+        if ct in plot_df[celltype_col].unique()
+    ]
+
+    plot_df[celltype_col] = pd.Categorical(
+        plot_df[celltype_col],
+        categories=celltype_order,
+        ordered=True
+    )
+
+    if plot_df.empty:
+        raise ValueError(
+            "No cells remain after filtering."
+        )
+
+    # ----------------------------------------------------------
+    # Determine whether multiple conditions are available
+    # ----------------------------------------------------------
+
+    multiple_groups = len(diet_order) > 1
+
+    if multiple_groups:
+
+        hue_col = diet_col
+        hue_order = diet_order
+
+    else:
+
+        hue_col = celltype_col
+        hue_order = celltype_order
+
+    # ==========================================================
+    # 6. Determine colour palette
+    # ==========================================================
+
+    if multiple_groups:
+
+        # ------------------------------------------------------
+        # Multiple conditions: colour by experimental condition
+        # ------------------------------------------------------
+
+        if palette is None:
+
+            if set(diet_order).issubset(
+                DIET_COLORS.keys()
+            ):
+
+                palette = DIET_COLORS
+
+            else:
+
+                palette = dict(
+                    zip(
+                        diet_order,
+                        sns.color_palette(
+                            "Set2",
+                            n_colors=len(diet_order)
+                        )
+                    )
+                )
+
+    else:
+
+        # ------------------------------------------------------
+        # Single condition: colour by cell type
+        # ------------------------------------------------------
+
+        if celltype_palette is not None:
+
+            palette = celltype_palette
+
+        elif palette is None or (
+            isinstance(palette, dict)
+            and not set(celltype_order).intersection(palette)
+        ):
+
+            color_key = f"{celltype_col}_colors"
+
+            original = adata.obs[celltype_col]
+
+            # Retrieve previously assigned Scanpy colours
+
+            if (
+                color_key in adata.uns
+                and isinstance(
+                    original.dtype,
+                    pd.CategoricalDtype
+                )
+                and len(adata.uns[color_key])
+                == len(original.cat.categories)
+            ):
+
+                palette = dict(
+                    zip(
+                        original.cat.categories.astype(str),
+                        adata.uns[color_key]
+                    )
+                )
+
+            else:
+
+                palette = dict(
+                    zip(
+                        celltype_order,
+                        sns.color_palette(
+                            "Set2",
+                            n_colors=len(celltype_order)
+                        )
+                    )
+                )
+
+    # Validate colours
+
+    if isinstance(palette, dict):
+
+        missing_colors = [
+            x for x in hue_order
+            if x not in palette
+        ]
+
+        if missing_colors:
+            raise ValueError(
+                f"Missing palette colours for: {missing_colors}"
+            )
+
+        plot_palette = {
+            x: palette[x]
+            for x in hue_order
+        }
+
+    else:
+
+        plot_palette = palette
+
+    # ==========================================================
+    # 7. Validate statistical comparisons
+    # ==========================================================
+
+    if not multiple_groups or comparisons is None:
+
+        comparisons = []
+
+    else:
+
+        comparisons = list(comparisons)
+
+        for g1, g2 in comparisons:
+
+            if (
+                g1 not in diet_order
+                or g2 not in diet_order
+                or g1 == g2
+            ):
+                raise ValueError(
+                    f"Invalid comparison: {(g1, g2)}. "
+                    f"Available groups: {diet_order}"
+                )
+
+    if comparisons and replicate_col is None:
+
+        raise ValueError(
+            "Please provide replicate_col for "
+            "biological replicate-level statistical testing."
+        )
+
+    # ==========================================================
+    # 8. Helper functions
+    # ==========================================================
+
+    def format_pvalue(p):
+
+        if pd.isna(p):
+            return "NA"
+
+        if p < 0.0001:
+            return "P < 0.0001"
+
+        return f"P = {p:.4f}".rstrip("0").rstrip(".")
+
+    def p_to_stars(p):
+
+        if pd.isna(p):
+            return "NA"
+
+        if p < 0.0001:
+            return "****"
+
+        elif p < 0.001:
+            return "***"
+
+        elif p < 0.01:
+            return "**"
+
+        elif p < 0.05:
+            return "*"
+
+        else:
+            return "ns"
+
+    # ==========================================================
+    # 9. Statistical testing dataframe
+    # ==========================================================
+
+    if comparisons:
+
+        # One mean expression value per biological replicate,
+        # within each cell type and experimental condition.
+
+        stat_df = (
+            plot_df
+            .groupby(
+                [
+                    replicate_col,
+                    celltype_col,
+                    diet_col
+                ],
+                observed=True
+            )["Expression"]
+            .mean()
+            .reset_index()
+        )
+
+        # Check independence of biological replicates
+
+        replicate_groups = (
+            stat_df
+            .groupby(
+                replicate_col,
+                observed=True
+            )[diet_col]
+            .nunique()
+        )
+
+        if replicate_groups.gt(1).any():
+
+            raise ValueError(
+                "Replicate IDs occur in multiple conditions. "
+                "Check for paired samples or reused mouse IDs."
+            )
+
+        print(
+            f"Statistics based on replicate-level means: "
+            f"{replicate_col}"
+        )
+
+    else:
+
+        stat_df = None
+
+    # ==========================================================
+    # 10. Create violin plot
+    # ==========================================================
+
+    with sns.axes_style("white"):
+        fig, ax = plt.subplots(figsize=figsize)
+
+    sns.violinplot(
+
+        data=plot_df,
+
+        x=celltype_col,
+        y="Expression",
+        hue=hue_col,
+
+        order=celltype_order,
+        hue_order=hue_order,
+
+        palette=plot_palette,
+
+        dodge=multiple_groups,
+        legend=multiple_groups,
+
+        inner=inner,
+        cut=cut,
+        density_norm="width",
+
+        linewidth=linewidth,
+        saturation=1,
+
+        ax=ax
+    )
+
+    # ----------------------------------------------------------
+    # Optional individual cell expression
+    # ----------------------------------------------------------
+
+    if show_points:
+
+        sns.stripplot(
+
+            data=plot_df,
+
+            x=celltype_col,
+            y="Expression",
+            hue=hue_col,
+
+            order=celltype_order,
+            hue_order=hue_order,
+
+            dodge=multiple_groups,
+
+            palette={
+                x: "#333333"
+                for x in hue_order
+            },
+
+            size=0.5,
+            alpha=0.15,
+            jitter=True,
+
+            legend=False,
+            rasterized=True,
+
+            ax=ax
+        )
+
+    # ==========================================================
+    # 11. Title and axis formatting
+    # ==========================================================
+
+    ax.set_title(
+        gene if title is None else title,
+        fontsize=title_size,
+        fontweight="bold",
+        pad=10
+    )
+
+    ax.set_xlabel("")
+
+    ax.set_ylabel(
+        "Expression",
+        fontsize=axis_label_size,
+        labelpad=6
+    )
+
+    ax.tick_params(
+        axis="x",
+        labelsize=xtick_size,
+        rotation=35
+    )
+
+    ax.tick_params(
+        axis="y",
+        labelsize=ytick_size
+    )
+
+    for label in ax.get_xticklabels():
+
+        label.set_horizontalalignment("right")
+
+    # ==========================================================
+    # 12. Legend
+    # ==========================================================
+
+    if multiple_groups:
+
+        ax.legend(
+
+            title=diet_col,
+
+            frameon=False,
+
+            bbox_to_anchor=(1.02, 1),
+            loc="upper left",
+
+            borderaxespad=0,
+
+            fontsize=legend_text_size,
+            title_fontsize=legend_title_size,
+
+            handlelength=0.8,
+            handletextpad=0.4,
+
+            labelspacing=0.5
+        )
+
+    else:
+
+        legend = ax.get_legend()
+
+        if legend is not None:
+            legend.remove()
+
+    # ==========================================================
+    # 13. Publication-style appearance
+    # ==========================================================
+
+    ax.grid(False)
+
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+
+    ax.spines["left"].set_linewidth(0.8)
+    ax.spines["bottom"].set_linewidth(0.8)
+
+    ax.tick_params(
+        axis="both",
+        width=0.8,
+        length=3
+    )
+
+    # ==========================================================
+    # 14. Pairwise statistical comparisons
+    # ==========================================================
+
+    y_min = plot_df["Expression"].min()
+    y_max = plot_df["Expression"].max()
+
+    y_range = y_max - y_min
+
+    if y_range <= 0:
+        y_range = max(abs(y_max), 1.0)
+
+    stats_results = []
+
+    max_bracket_y = y_max + 0.05 * y_range
+
+    if comparisons:
+
+        n_hue = len(diet_order)
+
+        # Seaborn default hue dodge width
+
+        hue_width = 0.8
+
+        offsets = np.linspace(
+            -hue_width / 2 + hue_width / (2 * n_hue),
+             hue_width / 2 - hue_width / (2 * n_hue),
+            n_hue
+        )
+
+        hue_positions = dict(
+            zip(diet_order, offsets)
+        )
+
+        for i, ct in enumerate(celltype_order):
+
+            sub = stat_df[
+                stat_df[celltype_col] == ct
+            ]
+
+            plot_sub = plot_df[
+                plot_df[celltype_col] == ct
+            ]
+
+            if plot_sub.empty:
+                continue
+
+            ct_ymax = plot_sub["Expression"].max()
+
+            base_y = ct_ymax + 0.05 * y_range
+
+            step = bracket_spacing * y_range
+
+            bracket_height = 0.025 * y_range
+
+            for j, (g1, g2) in enumerate(comparisons):
+
+                v1 = sub.loc[
+                    sub[diet_col] == g1,
+                    "Expression"
+                ].dropna().values
+
+                v2 = sub.loc[
+                    sub[diet_col] == g2,
+                    "Expression"
+                ].dropna().values
+
+                # ------------------------------------------------
+                # Statistical testing
+                # ------------------------------------------------
+
+                if len(v1) < 2 or len(v2) < 2:
+
+                    p = np.nan
+                    label = "n < 2"
+
+                else:
+
+                    _, p = mannwhitneyu(
+                        v1,
+                        v2,
+                        alternative="two-sided"
+                    )
+
+                    label = (
+                        p_to_stars(p)
+                        if use_stars
+                        else format_pvalue(p)
+                    )
+
+                # ------------------------------------------------
+                # Statistical bracket positions
+                # ------------------------------------------------
+
+                x1 = i + hue_positions[g1]
+                x2 = i + hue_positions[g2]
+
+                y = base_y + j * step
+                h = bracket_height
+
+                # Draw bracket
+
+                ax.plot(
+                    [x1, x1, x2, x2],
+                    [y, y + h, y + h, y],
+
+                    linewidth=bracket_linewidth,
+                    color="black",
+                    clip_on=False
+                )
+
+                # Draw statistical annotation
+
+                ax.text(
+                    (x1 + x2) / 2,
+                    y + h + 0.008 * y_range,
+
+                    label,
+
+                    ha="center",
+                    va="bottom",
+
+                    fontsize=stats_text_size,
+                    color="#333333",
+
+                    clip_on=False
+                )
+
+                max_bracket_y = max(
+                    max_bracket_y,
+                    y + h + 0.05 * y_range
+                )
+
+                # Save statistical results
+
+                stats_results.append({
+
+                    "Gene": gene,
+                    "CellType": ct,
+
+                    "Group1": g1,
+                    "Group2": g2,
+
+                    "N1": len(v1),
+                    "N2": len(v2),
+
+                    "P_value": p,
+
+                    "Significance": p_to_stars(p)
+                })
+
+    # ==========================================================
+    # 15. Adjust Y-axis
+    # ==========================================================
+
+    ax.set_ylim(
+        y_min - 0.02 * y_range,
+        max_bracket_y
+    )
+
+    # ==========================================================
+    # 16. Layout and save
+    # ==========================================================
+
+    if multiple_groups:
+
+        fig.tight_layout(
+            rect=[0, 0, 0.85, 1]
+        )
+
+    else:
+
+        fig.tight_layout()
+
+    if save is not None:
+
+        Path(save).parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        fig.savefig(
+            save,
+            dpi=600,
+            bbox_inches="tight",
+            facecolor="white"
+        )
+
+    plt.show()
+
+    # ==========================================================
+    # 17. Return results
+    # ==========================================================
+
+    stats_df = pd.DataFrame(
+        stats_results,
+        columns=[
+            "Gene",
+            "CellType",
+            "Group1",
+            "Group2",
+            "N1",
+            "N2",
+            "P_value",
+            "Significance"
+        ]
+    )
+
+    return fig, ax, plot_df, stats_df
 
 
 def plot_at2_age_cell_style(

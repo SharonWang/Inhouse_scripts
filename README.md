@@ -54,6 +54,8 @@ Inhouse_scripts/
 
 Use `plot_anndata_group_umap()` for embeddings, `plot_adata_stacked_bar()` for composition, and `plot_seurat_violins()` for exploratory cell-level expression. Use `plot_gene_expression_by_age()` for donor means or `plot_at2_age_cell_style()` for sample-level AT2 abundance. `trim_axs()` removes unused subplot axes.
 
+Use `plot_gene_violin_with_stats()` to show single-cell expression and compare independent biological replicates within each cell type.
+
 ### R bulk RNA-seq workflow
 
 ```text
@@ -121,6 +123,7 @@ only when needed:
 - umap-learn for fitting a reusable reference UMAP model and projecting new
   observations.
 - Seaborn for grouped expression and sample-level abundance violin plots.
+  Use Seaborn 0.13 or newer for `plot_gene_violin_with_stats()`.
 - statsmodels when Benjamini-Hochberg adjustment is requested for violin-plot
   or donor-level expression comparisons.
 
@@ -135,6 +138,7 @@ When Python is started from the repository root:
 from Python.scRNAseq_preprocessing import (
     AGE_EXPRESSION_COLORS,
     AT2_AGE_GROUP_COLORS,
+    DIET_COLORS,
     MHCII_GROUP_COLORS,
     WT_CKO_COLORS,
     cluster_expression_summary,
@@ -146,6 +150,7 @@ from Python.scRNAseq_preprocessing import (
     plot_anndata_group_umap,
     plot_at2_age_cell_style,
     plot_gene_expression_by_age,
+    plot_gene_violin_with_stats,
     plot_seurat_violins,
     quick_umap,
     quick_umap_proj,
@@ -174,6 +179,7 @@ from Python.scRNAseq_preprocessing import (
 | Figure layout | `trim_axs()` | Removes unused Matplotlib axes from a subplot grid. | Flattened array of retained axes. |
 | UMAP visualization | `plot_anndata_group_umap()` | Plots one or more categorical UMAP panels, including split and highlight modes. | Figure and axes array. |
 | Composition visualization | `plot_adata_stacked_bar()` | Calculates and plots cell-composition percentages from `adata.obs`. | Figure and axes; optionally the percentage table. |
+| Expression by condition | `plot_gene_violin_with_stats()` | Plots one gene by cell type and optionally compares replicate means between conditions. | Figure, axis, cell table and test table. |
 | Expression visualization | `plot_seurat_violins()` | Draws grouped gene-expression violins with optional points, boxes, and exploratory tests. | Statistics table, figure, and axes; optionally extracted expression data. |
 | Sample-level abundance visualization | `plot_at2_age_cell_style()` | Compares young and old sample-level AT2 percentages with violins, box plots, replicate points, and a Mann-Whitney test. | Plotting table, figure, axis, and test result. |
 | Donor-level expression visualization | `plot_gene_expression_by_age()` | Aggregates cells to donor means and compares two age groups without cell-level pseudoreplication. | Donor table, statistics table, figure, and axes. |
@@ -659,10 +665,31 @@ intended for exploratory visualization. For biological inference with
 replicated samples, use a replicate-aware method such as pseudobulk analysis or
 an appropriate mixed model.
 
+#### `plot_gene_violin_with_stats(...)`
+
+Use log-normalized expression in `adata.raw.X`. For a single condition, call
+`plot_gene_violin_with_stats(adata, "Cd74")` to reuse stored CellType colours
+when available. For multiple conditions, supply the corresponding observation
+columns and use a unique ID for each independent biological replicate.
+
+```python
+fig, ax, plot_df, stats_df = plot_gene_violin_with_stats(
+    adata, "Cd74", celltype_col="CellType", diet_col="Diet",
+    replicate_col="MouseID", comparisons=[("LFD", "HFD")],
+    save="outputs/Cd74_by_diet.pdf",
+)
+```
+
+Violins show cells. Each two-sided Mann–Whitney U test compares replicate
+means within one cell type. `N1` and `N2` count replicates. P values are
+unadjusted and missing if either group has fewer than two replicates.
+With one condition or no comparisons, `stats_df` is empty.
+
 ### Reusable palettes
 
 | Palette | Categories and colours | Intended use |
 |---|---|---|
+| `DIET_COLORS` | `LFD: #8FB9C9`, `NCD: #D89AA8`, `HFD: #86B29E` | Condition colours for gene violins. |
 | `AGE_EXPRESSION_COLORS` | `Young: #78B7A3`, `Old: #C17C3B` | Donor-level Young-versus-Old gene-expression plots. |
 | `AT2_AGE_GROUP_COLORS` | `Young: #78B7A3`, `Old: #D98973` | Sample-level young-versus-old AT2 abundance plots. |
 | `MHCII_GROUP_COLORS` | `MHCIIhi: #E7B2B6`, `MHCIIlo: #B7C3E0` | High- and low-MHCII annotation groups. |

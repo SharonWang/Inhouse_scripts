@@ -4,6 +4,13 @@ This file records changes to the reusable in-house single-cell RNA-seq
 preprocessing pipelines. All project files are maintained under
 `D:/Xiaonan/CODEX_projects/Inhouse_scripts/Inhouse_scripts`.
 
+## Python gene expression violins by condition
+
+- Added `plot_gene_violin_with_stats()` for single-cell distributions and
+  optional two-sided Mann-Whitney U tests on independent replicate means.
+- Exported the supplied `DIET_COLORS` palette and documented inputs, results,
+  sample sizes and unadjusted P values in both READMEs.
+
 ## Pairwise edgeR expression filtering
 
 - Updated `edgeR_pairwise()` with configurable expression filters,
