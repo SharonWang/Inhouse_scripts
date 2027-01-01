@@ -791,7 +791,7 @@ and viridisLite in the functions that require them.
 | Differential-expression collection | `collect_edgeR_pairwise()` | Combines named edgeR pairwise results with analysis, sorting, contrast, provenance, and signed-significance fields. | One row-bound data frame retaining all result and annotation columns. |
 | Bulk/pseudobulk visualization | `plot_bulk_pca()` | Filters and normalizes sample-level counts, selects variable genes, calculates PCA, and builds a configurable publication-style sample plot. | Plot, PCA fit and scores, log2 CPM, selected genes, variance summaries, DGEList, and palettes. |
 | Bulk/pseudobulk quality-control visualization | `plot_bulk_qc()` | Calculates count-matrix library sizes and plots selected sample-level read, assignment, and library metrics in faceted panels. | Combined patchwork figure, individual metric plots, plotting metadata, and colour mapping. |
-| Bulk/pseudobulk expression visualization | `plot_bulk_violin()` | Plots prepared log2-CPM with dodged or faceted splits, optional replicate averaging, and Wilcoxon annotations. | Plot and comparison statistics. |
+| Bulk/pseudobulk expression visualization | `plot_bulk_violin()` | Plots prepared log2-CPM with dodged or faceted splits, optional replicate averaging, and Wilcoxon or Welch tests. | Plot and comparison statistics. |
 | FeatureCounts expression visualization | `VlnPlot_fc()` | Draws Seurat-style sample-level violins directly from a featureCounts project. | Combined plot or list of ggplots. |
 | Differential-expression visualization | `plot_edgeR_MA()` | Plots average logCPM against logFC, with threshold-based colours and optional gene labels. | ggplot object. |
 | Differential-expression visualization | `plot_limma_MA()` | Plots limma average expression against logFC, with configurable significance, expression, and gene-label criteria. | ggplot object with summary, plotting data, labels, and thresholds. |
@@ -1458,6 +1458,7 @@ violin_result <- plot_bulk_violin(
   split_layout = "facet",
   group_order = c("Control", "Treated"),
   comparisons = c("Control", "Treated"),
+  stat_method = "t.test",
   p_adjust_method = "BH",
   boxplot = TRUE,
   show_points = TRUE,
@@ -1483,13 +1484,18 @@ area, and `"count"` makes width proportional to sample count. The default
 `"width"` mode emphasizes distribution shape without encoding unequal group
 sizes. Individual points and the comparison table provide sample counts.
 
-The updated function returns only `plot` and `stats`. The table reports
-sample sizes, test status, raw p-values, BH FDR, and adjusted p-values using
-the chosen method across valid tests in the call. Statistics are shown by
-default. Set `show_stats = FALSE` for a descriptive plot only.
-With `replicate_col`, repeated values are averaged per gene, replicate and
-plot group. Comparisons with shared replicate IDs are skipped because the
-Wilcoxon tests are unpaired. Plotting requires ggplot2 and preparation
+The example uses `stat_method = "t.test"` for Welch’s two-sample test of
+mean log2-CPM with unequal variances allowed. Omit this argument to use the
+default Wilcoxon rank-sum test (`"wilcox.test"`). Both tests are two-sided
+and unpaired. With `replicate_col`, repeated values are averaged per gene,
+replicate and plot group. Comparisons with shared replicate IDs are skipped.
+
+The result contains `plot` and `stats`. Check `Test` and `Statistic` for the
+method and its W or t statistic. The table includes group sizes, means,
+medians, raw p-values, BH FDR and the selected adjustment across valid tests.
+`Test_status` explains skipped comparisons, including Welch tests with zero
+variance in both groups. Set `show_stats = FALSE` for a descriptive plot
+and an empty statistics table. Plotting requires ggplot2 and preparation
 requires edgeR.
 
 This is a descriptive replicate-level view for raw bulk or replicate-aware

@@ -8371,7 +8371,8 @@ VlnPlot_fc <- function(
 #' @param comparisons A list of label pairs, a single pair, or NULL for all
 #'   pairs. Compares splits within groups in dodge mode and groups within
 #'   each split panel in facet mode.
-#' @param show_stats Whether to compute and annotate Wilcoxon rank-sum tests.
+#' @param show_stats Compute and annotate comparisons. FALSE returns an empty
+#'   statistics table alongside the plot.
 #' @param use_stars Use significance stars instead of numeric p-value labels.
 #' @param p_adjust_method Method passed to stats::p.adjust. Adjustment is
 #'   across all valid tests in this call. Defaults to "none".
@@ -8389,9 +8390,16 @@ VlnPlot_fc <- function(
 #'   Bracket spacing, height, offset from data, and text gap, each relative
 #'   to the expression range.
 #' @param figsize Optional width and height in inches overriding both values.
-#' @return List containing `plot` (ggplot) and `stats` (comparison table
-#'   with sample sizes, summaries, Wilcoxon statistics, raw p-values, BH FDR,
-#'   selected adjusted p-values, and test status).
+#' @param stat_method Two-sided, unpaired test. The default `"wilcox.test"`
+#'   compares ranks. Choose `"t.test"` for Welch's comparison of means
+#'   without assuming equal group variances.
+#' @return A list containing `plot` (ggplot) and `stats` (data frame). Each
+#'   comparison reports the gene, stratum, group labels, sample sizes, means
+#'   and medians. `Test` identifies the method and `Statistic` contains the
+#'   Wilcoxon W or Welch t statistic. `p_value` is raw, `FDR` uses BH and
+#'   `p_adjusted` uses the selected `Adjustment` for the displayed `Label`.
+#'   See `Test_status` for skipped comparisons, including Welch tests where
+#'   both groups have zero variance.
 #' @details Tests are unpaired and exploratory. Comparisons sharing replicate
 #'   IDs across groups are skipped when replicate_col is supplied. Use a
 #'   study-design-aware model for differential expression.
@@ -8399,35 +8407,46 @@ VlnPlot_fc <- function(
 plot_bulk_violin <- function(
     bulk,
     genes,
+    # Grouping
     group_by = "Sorting",
     split_by = NULL,
+    # Gene annotation
     gene_col = "gene_name",
     gene_id_col = "gene_id",
+    # Category order
     group_order = NULL,
     split_order = NULL,
+    # Colors
     colors = NULL,
+    # Violin appearance
     violin_width = 0.85,
     violin_alpha = 0.65,
     violin_linewidth = 0.45,
     violin_scale = c("width", "area", "count"),
     trim = TRUE,
+    # Boxplot
     boxplot = TRUE,
     box_width = 0.16,
     box_linewidth = 0.4,
+    # Individual points
     show_points = TRUE,
     point_size = 2.2,
     point_alpha = 0.9,
     jitter_width = 0.08,
+    # Facets
     facet_ncol = NULL,
     free_y = FALSE,
     italic_gene_title = TRUE,
+    # Axis
     rotate_x = 45,
     y_title = expression(log[2] ~ CPM),
     title = NULL,
+    # Output
     width = 7,
     height = NULL,
     save = NULL,
     verbose = TRUE,
+    # Statistics
     replicate_col = NULL,
     comparisons = NULL,
     show_stats = TRUE,
@@ -8435,104 +8454,126 @@ plot_bulk_violin <- function(
     p_adjust_method = "none",
     hide_ns = FALSE,
     min_replicates = 2L,
+    # Additional appearance
     palette = NULL,
     split_layout = c("dodge", "facet"),
     dodge_width = 0.85,
     show_legend = NULL,
+    # Font sizes
     title_size = 14,
     axis_label_size = 12,
     xtick_size = 11,
     ytick_size = 10,
     legend_title_size = 11,
     legend_text_size = 10,
+    # Statistical annotation
     stats_text_size = 8,
     bracket_linewidth = 0.5,
     bracket_spacing = 0.11,
     bracket_height = 0.025,
     bracket_offset = 0.05,
     bracket_text_gap = 0.018,
-    figsize = NULL
+    # Figure dimensions
+    figsize = NULL,
+    # Statistical method
+    stat_method = c("wilcox.test", "t.test")
+
 ) {
-    # Check dependencies and input
+    # 1. Check dependencies
 
     if (!requireNamespace("ggplot2", quietly = TRUE)) {
-        stop("Package `ggplot2` is required.")
+        stop("Package 'ggplot2' is required.")
     }
 
     violin_scale <- match.arg(violin_scale)
+
     split_layout <- match.arg(split_layout)
+
+    stat_method <- match.arg(stat_method)
 
     p_adjust_method <- match.arg(
         p_adjust_method,
         stats::p.adjust.methods
     )
 
-    required_objects <- c(
-        "logCPM", "metadata", "genes"
+    test_name <- switch(
+        stat_method,
+        "wilcox.test" = "Wilcoxon rank-sum",
+        "t.test" = "Welch two-sample t-test"
     )
 
-    if (!is.list(bulk) ||
-        !all(required_objects %in% names(bulk))) {
+    # 2. Check bulk expression object
+
+    required_objects <- c(
+        "logCPM",
+        "metadata",
+        "genes"
+    )
+
+    if (
+        !is.list(bulk) ||
+        !all(required_objects %in% names(bulk))
+    ) {
         stop(
-            "`bulk` must be the output of ",
+            "'bulk' must be the output of ",
             "prepare_bulk_expression()."
         )
     }
 
-    if (length(min_replicates) != 1L ||
+    if (
+        length(min_replicates) != 1L ||
         !is.finite(min_replicates) ||
         min_replicates < 2 ||
-        min_replicates != floor(min_replicates)) {
+        min_replicates != floor(min_replicates)
+    ) {
         stop("min_replicates must be an integer >= 2.")
     }
 
-    if (!is.finite(dodge_width) ||
-        dodge_width <= 0 ||
-        dodge_width > 1) {
-        stop("dodge_width must be between 0 and 1.")
-    }
-
-    for (column in list(group_by, split_by, replicate_col, gene_col, gene_id_col)) {
-        if (!is.null(column) && (!is.character(column) || length(column) != 1L ||
-            is.na(column) || !nzchar(column))) {
-            stop("Metadata and gene column arguments must be non-empty strings.")
-        }
-    }
-    if (is.null(group_by) || is.null(gene_col) || is.null(gene_id_col)) {
-        stop("group_by, gene_col and gene_id_col must be column names.")
-    }
     logcpm <- bulk$logCPM
-    if (!is.matrix(logcpm) || !is.numeric(logcpm) || !nrow(logcpm) || !ncol(logcpm) ||
-        is.null(rownames(logcpm)) || is.null(colnames(logcpm))) {
-        stop("bulk$logCPM must be a named, non-empty numeric matrix.")
-    }
+
     meta <- as.data.frame(bulk$metadata)
+
     anno <- as.data.frame(bulk$genes)
 
-    if (!identical(
-        colnames(logcpm),
-        rownames(meta)
-    )) {
-        stop("Expression matrix and metadata are not aligned.")
+    if (!is.matrix(logcpm) || !is.numeric(logcpm)) {
+        stop("bulk$logCPM must be a numeric matrix.")
     }
 
-    if (!identical(
-        rownames(logcpm),
-        rownames(anno)
-    )) {
-        stop("Expression matrix and gene annotation are not aligned.")
+    if (
+        is.null(rownames(logcpm)) ||
+        is.null(colnames(logcpm))
+    ) {
+        stop("Expression matrix must have row and column names.")
     }
 
-    if (anyDuplicated(rownames(logcpm)) ||
-        anyDuplicated(colnames(logcpm))) {
+    if (!identical(colnames(logcpm), rownames(meta))) {
+        stop(
+            "Expression matrix and metadata are not aligned."
+        )
+    }
+
+    if (!identical(rownames(logcpm), rownames(anno))) {
+        stop(
+            "Expression matrix and gene annotation are not aligned."
+        )
+    }
+
+    if (
+        anyDuplicated(rownames(logcpm)) ||
+        anyDuplicated(colnames(logcpm))
+    ) {
         stop("Gene and sample identifiers must be unique.")
     }
 
-    required_columns <- unique(c(
-        group_by,
-        split_by,
-        replicate_col
-    ))
+    # 3. Check metadata columns
+
+    required_columns <- unique(
+        c(
+            group_by,
+            split_by,
+            replicate_col
+        )
+    )
 
     missing_columns <- setdiff(
         required_columns,
@@ -8546,32 +8587,38 @@ plot_bulk_violin <- function(
         )
     }
 
-    if (!is.null(split_by) &&
-        identical(group_by, split_by)) {
+    if (!is.null(split_by) && identical(group_by, split_by)) {
         stop("group_by and split_by must be different.")
     }
 
-    if (!is.null(replicate_col) &&
-        replicate_col %in% c(group_by, split_by)) {
+    if (
+        !is.null(replicate_col) &&
+        replicate_col %in% c(group_by, split_by)
+    ) {
         stop("replicate_col must differ from grouping columns.")
     }
 
+    # 4. Figure dimensions
+
     if (!is.null(figsize)) {
-        if (length(figsize) != 2L ||
+        if (
+            length(figsize) != 2L ||
             any(!is.finite(figsize)) ||
-            any(figsize <= 0)) {
-            stop("figsize must contain width and height in inches.")
+            any(figsize <= 0)
+        ) {
+            stop(
+                "figsize must contain width and height in inches."
+            )
         }
 
         width <- figsize[1]
         height <- figsize[2]
     }
 
-    # Prepare gene annotation
+    # 5. Prepare gene annotation
 
     gene_ids <- if (gene_id_col %in% colnames(anno)) {
         as.character(anno[[gene_id_col]])
-
     } else {
         rownames(anno)
     }
@@ -8582,7 +8629,6 @@ plot_bulk_violin <- function(
 
     gene_names <- if (gene_col %in% colnames(anno)) {
         as.character(anno[[gene_col]])
-
     } else {
         gene_ids
     }
@@ -8601,28 +8647,31 @@ plot_bulk_violin <- function(
         stop("No genes provided.")
     }
 
-    # Extract expression for requested genes
+    # 6. Extract expression for requested genes
 
     expression_list <- list()
 
     for (gene in genes) {
-        idx <- unique(c(
-            which(gene_names == gene),
-            which(gene_ids == gene),
-            which(rownames(logcpm) == gene)
-        ))
+        idx <- unique(
+            c(
+                which(gene_names == gene),
+                which(gene_ids == gene),
+                which(rownames(logcpm) == gene)
+            )
+        )
 
         if (!length(idx)) {
             warning(
-                "Gene not found: ", gene,
+                "Gene not found: ",
+                gene,
                 call. = FALSE
             )
 
             next
         }
 
-        # Multiple gene IDs for the same symbol:
-        # select the row with the highest mean expression.
+        # Multiple gene IDs for the same gene symbol
+        # Select the row with highest mean expression
 
         if (length(idx) > 1L) {
             mean_exp <- rowMeans(
@@ -8631,12 +8680,13 @@ plot_bulk_violin <- function(
             )
 
             mean_exp[!is.finite(mean_exp)] <- -Inf
+
             idx <- idx[which.max(mean_exp)]
 
             if (verbose) {
                 message(
                     gene,
-                    ": multiple matches; using ",
+                    ": multiple matches, using ",
                     gene_ids[idx]
                 )
             }
@@ -8654,14 +8704,12 @@ plot_bulk_violin <- function(
 
         df$Split <- if (!is.null(split_by)) {
             as.character(meta[[split_by]])
-
         } else {
             "All"
         }
 
         df$Replicate <- if (!is.null(replicate_col)) {
             as.character(meta[[replicate_col]])
-
         } else {
             df$SampleID
         }
@@ -8682,14 +8730,17 @@ plot_bulk_violin <- function(
 
     genes_found <- names(expression_list)
 
-    # Remove invalid observations
+    # 7. Remove invalid observations
 
     keep <- (
         is.finite(plot_df$Expression) &
+
         !is.na(plot_df$Group) &
         nzchar(plot_df$Group) &
+
         !is.na(plot_df$Split) &
         nzchar(plot_df$Split) &
+
         !is.na(plot_df$Replicate) &
         nzchar(plot_df$Replicate)
     )
@@ -8697,7 +8748,7 @@ plot_bulk_violin <- function(
     if (any(!keep)) {
         warning(
             sum(!keep),
-            " observations with invalid expression or metadata removed.",
+            " observations removed due to invalid expression or metadata.",
             call. = FALSE
         )
     }
@@ -8716,15 +8767,13 @@ plot_bulk_violin <- function(
         genes_found %in% plot_df$Gene
     ]
 
-    # Set category order
+    # 8. Set category order
 
     get_levels <- function(
         values,
         requested_order = NULL
     ) {
-        observed <- unique(
-            as.character(values)
-        )
+        observed <- unique(as.character(values))
 
         if (is.null(requested_order)) {
             return(observed)
@@ -8754,7 +8803,7 @@ plot_bulk_violin <- function(
         split_order
     )
 
-    # Aggregate repeated biological replicates
+    # 9. Aggregate repeated biological replicates
 
     if (!is.null(replicate_col)) {
         plot_df <- stats::aggregate(
@@ -8782,7 +8831,7 @@ plot_bulk_violin <- function(
         levels = split_levels
     )
 
-    # Determine plotting layout
+    # 10. Determine plotting layout
 
     dodged <- (
         !is.null(split_by) &&
@@ -8796,14 +8845,12 @@ plot_bulk_violin <- function(
 
     color_levels <- if (dodged) {
         split_levels
-
     } else {
         group_levels
     }
 
     plot_df$ColorGroup <- if (dodged) {
         plot_df$Split
-
     } else {
         plot_df$Group
     }
@@ -8817,11 +8864,11 @@ plot_bulk_violin <- function(
         show_legend <- dodged
     }
 
-    # Define colors
+    # 11. Define colors
 
     if (!is.null(palette)) {
         if (!is.null(colors)) {
-            stop("Supply either colors or palette, not both.")
+            stop("Supply either colors or palette.")
         }
 
         colors <- palette
@@ -8830,12 +8877,10 @@ plot_bulk_violin <- function(
     if (is.null(colors)) {
         macaron_colors <- BULK_VIOLIN_MACARON_COLORS
 
-        if (length(color_levels) <=
-            length(macaron_colors)) {
+        if (length(color_levels) <= length(macaron_colors)) {
             colors <- macaron_colors[
                 seq_along(color_levels)
             ]
-
         } else {
             colors <- grDevices::hcl.colors(
                 length(color_levels),
@@ -8844,11 +8889,10 @@ plot_bulk_violin <- function(
         }
 
         names(colors) <- color_levels
-
     } else {
         if (is.null(names(colors))) {
             if (length(colors) < length(color_levels)) {
-                stop("Not enough colors provided.")
+                stop("Insufficient colors supplied.")
             }
 
             colors <- colors[
@@ -8856,7 +8900,6 @@ plot_bulk_violin <- function(
             ]
 
             names(colors) <- color_levels
-
         } else {
             missing_colors <- setdiff(
                 color_levels,
@@ -8874,20 +8917,15 @@ plot_bulk_violin <- function(
         }
     }
 
-    # Calculate exact x-axis positions
-
-    # Numeric positions ensure statistical brackets align
-    # correctly, even when a group-condition combination
-    # is missing.
+    # 12. Calculate x-axis positions
 
     n_splits <- length(split_levels)
 
     offsets <- if (dodged) {
         (
             seq_len(n_splits) -
-                (n_splits + 1) / 2
+            (n_splits + 1) / 2
         ) * dodge_width / n_splits
-
     } else {
         rep(0, n_splits)
     }
@@ -8915,54 +8953,49 @@ plot_bulk_violin <- function(
 
     violin_width_use <- if (dodged) {
         min(violin_width, dodge_width) / n_splits
-
     } else {
         violin_width
     }
 
     box_width_use <- if (dodged) {
         box_width / n_splits
-
     } else {
         box_width
     }
 
     jitter_width_use <- if (dodged) {
         jitter_width / n_splits
-
     } else {
         jitter_width
     }
 
-    # Define statistical comparisons
+    # 13. Define statistical comparisons
 
     comparison_levels <- if (dodged) {
         split_levels
-
     } else {
         group_levels
     }
 
     comparison_column <- if (dodged) {
         "Split"
-
     } else {
         "Group"
     }
 
     stratum_column <- if (dodged) {
         "Group"
-
     } else {
         "Split"
     }
 
     stratum_levels <- if (dodged) {
         group_levels
-
     } else {
         split_levels
     }
+
+    # All pairwise comparisons by default
 
     if (is.null(comparisons)) {
         comparisons <- if (
@@ -8973,31 +9006,34 @@ plot_bulk_violin <- function(
                 2,
                 simplify = FALSE
             )
-
         } else {
             list()
         }
     }
 
-    # Allow comparisons = c("WT", "KO")
+    # Allow a single comparison
 
-    if (is.character(comparisons) &&
-        length(comparisons) == 2L) {
+    if (
+        is.character(comparisons) &&
+        length(comparisons) == 2L
+    ) {
         comparisons <- list(comparisons)
     }
 
     if (show_stats) {
         valid_comparisons <- is.list(comparisons) &&
-            all(vapply(
-                comparisons,
-                function(x) {
-                    length(x) == 2L &&
+            all(
+                vapply(
+                    comparisons,
+                    function(x) {
+                        length(x) == 2L &&
                         !anyNA(x) &&
                         length(unique(x)) == 2L &&
                         all(x %in% comparison_levels)
-                },
-                logical(1)
-            ))
+                    },
+                    logical(1)
+                )
+            )
 
         if (!valid_comparisons) {
             stop(
@@ -9022,7 +9058,7 @@ plot_bulk_violin <- function(
         }
     }
 
-    # Perform statistical tests
+    # 14. Perform statistical tests
 
     stats_list <- list()
 
@@ -9032,7 +9068,9 @@ plot_bulk_violin <- function(
         for (gene in genes_found) {
             for (stratum in stratum_levels) {
                 sub_df <- plot_df[
+
                     as.character(plot_df$Gene) == gene &
+
                     as.character(
                         plot_df[[stratum_column]]
                     ) == stratum,
@@ -9045,6 +9083,7 @@ plot_bulk_violin <- function(
                     g2 <- comparison[2]
 
                     df1 <- sub_df[
+
                         as.character(
                             sub_df[[comparison_column]]
                         ) == g1,
@@ -9053,6 +9092,7 @@ plot_bulk_violin <- function(
                     ]
 
                     df2 <- sub_df[
+
                         as.character(
                             sub_df[[comparison_column]]
                         ) == g2,
@@ -9071,51 +9111,101 @@ plot_bulk_violin <- function(
 
                     test_status <- "OK"
 
-                    # Avoid treating paired biological samples
-                    # as independent samples.
+                    # ----------------------------------------
+                    # Check for shared biological replicates
+                    # ----------------------------------------
 
                     shared_replicates <- intersect(
                         df1$Replicate,
                         df2$Replicate
                     )
 
-                    if (!is.null(replicate_col) &&
-                        length(shared_replicates)) {
+                    if (
+                        !is.null(replicate_col) &&
+                        length(shared_replicates)
+                    ) {
                         paired_detected <- TRUE
 
                         test_status <- "Paired samples"
-
                     } else if (
                         n1 < min_replicates ||
                         n2 < min_replicates
                     ) {
                         test_status <- "Insufficient replicates"
+                    } else if (
+                        stat_method == "wilcox.test" &&
+                        length(unique(c(v1, v2))) == 1L
+                    ) {
+                        # All observations are identical
 
+                        p_value <- 1
+
+                        statistic <- n1 * n2 / 2
                     } else {
-                        if (
-                            length(unique(c(v1, v2))) == 1L
-                        ) {
-                            p_value <- 1
-                            statistic <- n1 * n2 / 2
+                        # ------------------------------------
+                        # Select statistical method
+                        # ------------------------------------
 
+                        test <- tryCatch(
+                            {
+                                if (stat_method == "t.test") {
+                                    # Welch two-sample t-test
+
+                                    if (
+                                        stats::var(v1) == 0 &&
+                                        stats::var(v2) == 0
+                                    ) {
+                                        stop(
+                                            "Zero variance in both groups"
+                                        )
+                                    }
+
+                                    stats::t.test(
+                                        v1,
+                                        v2,
+                                        alternative = "two.sided",
+                                        paired = FALSE,
+                                        var.equal = FALSE
+                                    )
+                                } else if (
+                                    stat_method == "wilcox.test"
+                                ) {
+                                    # Wilcoxon rank-sum test
+
+                                    exact_test <- (
+                                        n1 < 50 &&
+                                        n2 < 50 &&
+
+                                        !anyDuplicated(
+                                            c(v1, v2)
+                                        )
+                                    )
+
+                                    stats::wilcox.test(
+                                        v1,
+                                        v2,
+                                        alternative = "two.sided",
+                                        paired = FALSE,
+                                        exact = exact_test,
+                                        correct = TRUE
+                                    )
+                                }
+                            },
+                            error = function(e) e
+                        )
+
+                        # ------------------------------------
+                        # Extract statistical results
+                        # ------------------------------------
+
+                        if (inherits(test, "error")) {
+                            test_status <- paste(
+                                "Skipped:",
+                                conditionMessage(test)
+                            )
+                        } else if (!is.finite(test$p.value)) {
+                            test_status <- "Non-finite P value"
                         } else {
-                            # Exact test for small samples
-                            # without tied observations.
-
-                            exact_test <- (
-                                n1 < 50 &&
-                                n2 < 50 &&
-                                !anyDuplicated(c(v1, v2))
-                            )
-
-                            test <- stats::wilcox.test(
-                                v1,
-                                v2,
-                                alternative = "two.sided",
-                                exact = exact_test,
-                                correct = TRUE
-                            )
-
                             p_value <- test$p.value
 
                             statistic <- unname(
@@ -9124,7 +9214,9 @@ plot_bulk_violin <- function(
                         }
                     }
 
-                    # Calculate bracket positions.
+                    # ----------------------------------------
+                    # Calculate bracket positions
+                    # ----------------------------------------
 
                     if (dodged) {
                         group_position <- match(
@@ -9137,39 +9229,50 @@ plot_bulk_violin <- function(
 
                         x2 <- group_position +
                             unname(offsets[g2])
-
                     } else {
                         x1 <- match(g1, group_levels)
+
                         x2 <- match(g2, group_levels)
                     }
+
+                    # ----------------------------------------
+                    # Store results
+                    # ----------------------------------------
 
                     stats_list[[
                         length(stats_list) + 1L
                     ]] <- data.frame(
                         Gene = gene,
-
                         Stratum = stratum,
-
                         Group1 = g1,
                         Group2 = g2,
-
                         n1 = n1,
                         n2 = n2,
-
-                        Mean1 = if (n1) mean(v1) else NA_real_,
-                        Mean2 = if (n2) mean(v2) else NA_real_,
-
-                        Median1 = if (n1) median(v1) else NA_real_,
-                        Median2 = if (n2) median(v2) else NA_real_,
-
+                        Mean1 = if (n1) {
+                            mean(v1)
+                        } else {
+                            NA_real_
+                        },
+                        Mean2 = if (n2) {
+                            mean(v2)
+                        } else {
+                            NA_real_
+                        },
+                        Median1 = if (n1) {
+                            median(v1)
+                        } else {
+                            NA_real_
+                        },
+                        Median2 = if (n2) {
+                            median(v2)
+                        } else {
+                            NA_real_
+                        },
                         Statistic = statistic,
                         p_value = p_value,
-
                         Test_status = test_status,
-
                         xmin = min(x1, x2),
                         xmax = max(x1, x2),
-
                         stringsAsFactors = FALSE
                     )
                 }
@@ -9181,14 +9284,18 @@ plot_bulk_violin <- function(
         warning(
             "Shared biological replicate IDs detected. ",
             "Affected unpaired comparisons were skipped. ",
-            "Use a paired statistical analysis.",
+            "Check replicate IDs or use a paired analysis.",
             call. = FALSE
         )
     }
 
-    stats_df <- if (length(stats_list)) {
-        do.call(rbind, stats_list)
+    # 15. Combine statistical results
 
+    stats_df <- if (length(stats_list)) {
+        do.call(
+            rbind,
+            stats_list
+        )
     } else {
         data.frame(
             Gene = character(),
@@ -9209,7 +9316,7 @@ plot_bulk_violin <- function(
         )
     }
 
-    # Multiple testing correction
+    # 16. Multiple testing correction
 
     stats_df$FDR <- rep(
         NA_real_,
@@ -9226,18 +9333,23 @@ plot_bulk_violin <- function(
     )
 
     if (length(valid_tests)) {
+        # Always calculate BH FDR for reference
+
         stats_df$FDR[valid_tests] <- stats::p.adjust(
             stats_df$p_value[valid_tests],
             method = "BH"
         )
 
-        stats_df$p_adjusted[valid_tests] <- stats::p.adjust(
-            stats_df$p_value[valid_tests],
-            method = p_adjust_method
-        )
+        # Selected correction method for plotting
+
+        stats_df$p_adjusted[valid_tests] <-
+            stats::p.adjust(
+                stats_df$p_value[valid_tests],
+                method = p_adjust_method
+            )
     }
 
-    # Format statistical labels
+    # 17. Format statistical labels
 
     format_stat <- function(p) {
         if (is.na(p)) {
@@ -9257,12 +9369,8 @@ plot_bulk_violin <- function(
             p_adjust_method %in% c("BH", "fdr")
         ) {
             "FDR"
-
-        } else if (
-            p_adjust_method == "none"
-        ) {
+        } else if (p_adjust_method == "none") {
             "p"
-
         } else {
             "adj. p"
         }
@@ -9276,7 +9384,11 @@ plot_bulk_violin <- function(
         paste0(
             prefix,
             " = ",
-            format(p, digits = 2, trim = TRUE)
+            format(
+                p,
+                digits = 2,
+                trim = TRUE
+            )
         )
     }
 
@@ -9301,9 +9413,10 @@ plot_bulk_violin <- function(
         levels = genes_found
     )
 
-    # Prepare statistical brackets
+    # 18. Select statistical annotations
 
     annotation_df <- stats_df[
+
         is.finite(stats_df$p_adjusted),
         ,
         drop = FALSE
@@ -9311,6 +9424,7 @@ plot_bulk_violin <- function(
 
     if (hide_ns) {
         annotation_df <- annotation_df[
+
             annotation_df$p_adjusted < 0.05,
             ,
             drop = FALSE
@@ -9323,6 +9437,8 @@ plot_bulk_violin <- function(
             levels = split_levels
         )
     }
+
+    # 19. Calculate statistical bracket heights
 
     annotation_df$y <- rep(
         NA_real_,
@@ -9341,13 +9457,10 @@ plot_bulk_violin <- function(
 
     if (nrow(annotation_df)) {
         for (gene in genes_found) {
-            # Match the y-axis range used by the facets.
-
             values <- if (free_y) {
                 plot_df$Expression[
                     as.character(plot_df$Gene) == gene
                 ]
-
             } else {
                 plot_df$Expression
             }
@@ -9365,7 +9478,10 @@ plot_bulk_violin <- function(
 
             for (stratum in stratum_levels) {
                 idx <- which(
-                    as.character(annotation_df$Gene) == gene &
+                    as.character(
+                        annotation_df$Gene
+                    ) == gene &
+
                     annotation_df$Stratum == stratum
                 )
 
@@ -9373,12 +9489,13 @@ plot_bulk_violin <- function(
                     next
                 }
 
-                # Shorter comparisons below longer ones.
+                # Shorter comparisons below longer ones
 
                 idx <- idx[
+
                     order(
                         annotation_df$xmax[idx] -
-                            annotation_df$xmin[idx]
+                        annotation_df$xmin[idx]
                     )
                 ]
 
@@ -9386,28 +9503,32 @@ plot_bulk_violin <- function(
                     i <- idx[j]
 
                     annotation_df$y[i] <-
+
                         y_max +
+
                         y_range * (
                             bracket_offset +
-                                (j - 1) * bracket_spacing
+
+                            (j - 1) * bracket_spacing
                         )
 
                     annotation_df$y_top[i] <-
+
                         annotation_df$y[i] +
+
                         y_range * bracket_height
 
                     annotation_df$y_text[i] <-
+
                         annotation_df$y_top[i] +
+
                         y_range * bracket_text_gap
                 }
             }
         }
     }
 
-    # Generate violin plot
-
-    # Density estimation requires at least two observations.
-    # Single-sample groups remain visible as individual points.
+    # 20. Generate violin plot
 
     violin_n <- ave(
         plot_df$Expression,
@@ -9416,6 +9537,7 @@ plot_bulk_violin <- function(
     )
 
     violin_df <- plot_df[
+
         violin_n >= 2L,
         ,
         drop = FALSE
@@ -9433,6 +9555,7 @@ plot_bulk_violin <- function(
 
     if (nrow(violin_df)) {
         p <- p +
+
             ggplot2::geom_violin(
                 data = violin_df,
                 width = violin_width_use,
@@ -9440,28 +9563,32 @@ plot_bulk_violin <- function(
                 linewidth = violin_linewidth,
                 scale = violin_scale,
                 trim = trim,
+                position = "identity",
                 colour = "black"
             )
     }
 
-    # Add boxplots
+    # 21. Add boxplots
 
     if (boxplot) {
         p <- p +
+
             ggplot2::geom_boxplot(
                 width = box_width_use,
                 linewidth = box_linewidth,
                 outlier.shape = NA,
+                position = "identity",
                 fill = "white",
                 colour = "black",
                 show.legend = FALSE
             )
     }
 
-    # Add individual sample points
+    # 22. Add individual sample points
 
     if (show_points) {
         p <- p +
+
             ggplot2::geom_point(
                 position = ggplot2::position_jitter(
                     width = jitter_width_use,
@@ -9477,10 +9604,11 @@ plot_bulk_violin <- function(
             )
     }
 
-    # Add statistical brackets
+    # 23. Add statistical brackets
 
     if (show_stats && nrow(annotation_df)) {
         p <- p +
+
             # Horizontal bracket
 
             ggplot2::geom_segment(
@@ -9494,6 +9622,7 @@ plot_bulk_violin <- function(
                 inherit.aes = FALSE,
                 linewidth = bracket_linewidth
             ) +
+
             # Left vertical bracket
 
             ggplot2::geom_segment(
@@ -9507,6 +9636,7 @@ plot_bulk_violin <- function(
                 inherit.aes = FALSE,
                 linewidth = bracket_linewidth
             ) +
+
             # Right vertical bracket
 
             ggplot2::geom_segment(
@@ -9520,7 +9650,8 @@ plot_bulk_violin <- function(
                 inherit.aes = FALSE,
                 linewidth = bracket_linewidth
             ) +
-            # Statistical label
+
+            # Statistical labels
 
             ggplot2::geom_text(
                 data = annotation_df,
@@ -9535,11 +9666,10 @@ plot_bulk_violin <- function(
             )
     }
 
-    # Facet by gene
+    # 24. Facet by gene or split
 
     scale_setting <- if (free_y) {
         "free_y"
-
     } else {
         "fixed"
     }
@@ -9548,20 +9678,20 @@ plot_bulk_violin <- function(
 
     facet_columns <- if (is.null(facet_ncol)) {
         min(n_genes, 4L)
-
     } else {
         facet_ncol
     }
 
     if (faceted) {
         p <- p +
+
             ggplot2::facet_grid(
                 Gene ~ Split,
                 scales = scale_setting
             )
-
     } else if (n_genes > 1L) {
         p <- p +
+
             ggplot2::facet_wrap(
                 ~ Gene,
                 ncol = facet_columns,
@@ -9569,26 +9699,29 @@ plot_bulk_violin <- function(
             )
     }
 
-    if (is.null(title) &&
+    if (
+        is.null(title) &&
         n_genes == 1L &&
-        !faceted) {
+        !faceted
+    ) {
         title <- genes_found[1]
     }
 
     legend_title <- if (dodged) {
         split_by
-
     } else {
         group_by
     }
 
-    # Publication-style theme
+    # 25. Publication-style theme
 
     p <- p +
+
         ggplot2::scale_fill_manual(
             values = colors,
             drop = FALSE
         ) +
+
         ggplot2::scale_x_continuous(
             breaks = seq_along(group_levels),
             labels = group_levels,
@@ -9596,57 +9729,55 @@ plot_bulk_violin <- function(
                 add = 0.5
             )
         ) +
+
         ggplot2::scale_y_continuous(
             expand = ggplot2::expansion(
                 mult = c(0.04, 0.10)
             )
         ) +
+
         ggplot2::labs(
             x = NULL,
             y = y_title,
             fill = legend_title,
             title = title
         ) +
-        ggplot2::theme_classic(
-            base_size = 11
-        ) +
+
+        ggplot2::theme_classic() +
+
         ggplot2::theme(
             panel.grid = ggplot2::element_blank(),
-
             axis.line = ggplot2::element_line(
                 colour = "black",
                 linewidth = 0.5
             ),
-
             axis.ticks = ggplot2::element_line(
                 colour = "black",
-                linewidth = 0.4
+                linewidth = 0.5
             ),
-
             axis.ticks.length = grid::unit(
-                1.5, "mm"
+                2,
+                "pt"
             ),
-
-            axis.title = ggplot2::element_text(
+            axis.title.x = ggplot2::element_text(
                 size = axis_label_size,
                 colour = "black"
             ),
-
+            axis.title.y = ggplot2::element_text(
+                size = axis_label_size,
+                colour = "black"
+            ),
             axis.text.x = ggplot2::element_text(
                 size = xtick_size,
                 angle = rotate_x,
                 hjust = if (rotate_x == 0) 0.5 else 1,
-                vjust = if (rotate_x == 0) 0.5 else 1,
                 colour = "black"
             ),
-
             axis.text.y = ggplot2::element_text(
                 size = ytick_size,
                 colour = "black"
             ),
-
             strip.background = ggplot2::element_blank(),
-
             strip.text.x = ggplot2::element_text(
                 size = title_size,
                 face = if (
@@ -9654,7 +9785,6 @@ plot_bulk_violin <- function(
                 ) "italic" else "bold",
                 colour = "black"
             ),
-
             strip.text.y = ggplot2::element_text(
                 size = title_size,
                 face = if (
@@ -9662,7 +9792,6 @@ plot_bulk_violin <- function(
                 ) "italic" else "bold",
                 colour = "black"
             ),
-
             plot.title = ggplot2::element_text(
                 size = title_size,
                 face = if (
@@ -9673,34 +9802,34 @@ plot_bulk_violin <- function(
                 hjust = 0.5,
                 colour = "black"
             ),
-
-            legend.position = if (
-                show_legend
-            ) "right" else "none",
-
+            legend.position = if (show_legend) {
+                "right"
+            } else {
+                "none"
+            },
             legend.title = ggplot2::element_text(
                 size = legend_title_size
             ),
-
             legend.text = ggplot2::element_text(
                 size = legend_text_size
             ),
-
             panel.spacing = grid::unit(
-                1, "lines"
+                1,
+                "lines"
             ),
-
             plot.margin = ggplot2::margin(
                 8, 8, 8, 8
             )
         )
 
-    # Save plot
+    # 26. Save plot
 
     if (is.null(height)) {
         height <- if (faceted) {
-            max(3.5, n_genes * 2.5)
-
+            max(
+                3.5,
+                n_genes * 2.5
+            )
         } else {
             max(
                 3.5,
@@ -9710,6 +9839,12 @@ plot_bulk_violin <- function(
     }
 
     if (!is.null(save)) {
+        dir.create(
+            dirname(save),
+            recursive = TRUE,
+            showWarnings = FALSE
+        )
+
         save_args <- list(
             filename = save,
             plot = p,
@@ -9718,10 +9853,11 @@ plot_bulk_violin <- function(
             units = "in"
         )
 
-        if (grepl("\\.pdf$", save, ignore.case = TRUE) &&
-            capabilities("cairo")) {
+        if (
+            grepl("\\.pdf$", save, ignore.case = TRUE) &&
+            capabilities("cairo")
+        ) {
             save_args$device <- grDevices::cairo_pdf
-
         } else {
             save_args$dpi <- 300
         }
@@ -9732,15 +9868,15 @@ plot_bulk_violin <- function(
         )
     }
 
-    # Prepare final statistical table
+    # 27. Prepare final statistical table
 
     stats_df$Stratum_variable <- rep(
         if (dodged) {
             group_by
-        } else if (faceted) {
+        } else if (!is.null(split_by)) {
             split_by
         } else {
-            "None"
+            "All"
         },
         nrow(stats_df)
     )
@@ -9751,7 +9887,7 @@ plot_bulk_violin <- function(
     )
 
     stats_df$Test <- rep(
-        "Wilcoxon rank-sum",
+        test_name,
         nrow(stats_df)
     )
 
@@ -9785,12 +9921,11 @@ plot_bulk_violin <- function(
 
     rownames(stats_df) <- NULL
 
-    # Print summary
+    # 28. Verbose summary
 
     if (verbose) {
-        message("")
         message("========================================")
-        message(" Bulk RNA-seq violin plot")
+        message("Bulk RNA-seq violin plot")
         message("========================================")
 
         message(
@@ -9800,17 +9935,16 @@ plot_bulk_violin <- function(
 
         message("Group by: ", group_by)
 
-        if (!is.null(split_by)) {
-            message("Split by: ", split_by)
-            message("Split layout: ", split_layout)
-        }
+        message(
+            "Split by: ",
+            if (is.null(split_by)) "None" else split_by
+        )
 
-        if (!is.null(bulk$normalization$label)) {
-            message(
-                "Normalization: ",
-                bulk$normalization$label
-            )
-        }
+        message("Split layout: ", split_layout)
+
+        message("Expression: log2 CPM")
+
+        message("Statistical test: ", test_name)
 
         message(
             "Statistical adjustment: ",
@@ -9818,6 +9952,7 @@ plot_bulk_violin <- function(
         )
 
         message("")
+
         message("Sample / replicate numbers:")
 
         print(
@@ -9829,12 +9964,21 @@ plot_bulk_violin <- function(
         )
 
         message("")
-        message("Statistical comparisons: ", nrow(stats_df))
-        message("Valid tests: ", length(valid_tests))
+
+        message(
+            "Statistical comparisons: ",
+            nrow(stats_df)
+        )
+
+        message(
+            "Valid tests: ",
+            length(valid_tests)
+        )
+
         message("========================================")
     }
 
-    # Return plot and statistics only
+    # 29. Return results
 
     return(
         list(

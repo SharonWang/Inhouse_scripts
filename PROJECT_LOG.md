@@ -4,6 +4,13 @@ This file records changes to the reusable in-house single-cell RNA-seq
 preprocessing pipelines. All project files are maintained under
 `D:/Xiaonan/CODEX_projects/Inhouse_scripts/Inhouse_scripts`.
 
+## R bulk violin test selection
+
+- Updated `plot_bulk_violin()` in place. Added Welch's two-sample t-test
+  through `stat_method = "t.test"` and kept Wilcoxon rank-sum as the default.
+- Reused `BULK_VIOLIN_MACARON_COLORS`. Updated Roxygen and both READMEs
+  to explain method selection, test statistics and skipped comparisons.
+
 ## Python violin comparisons and FDR
 
 - Updated `plot_gene_violin_with_stats()` in place with exploratory cell tests,

@@ -23,8 +23,12 @@ Bulk RNA-seq violin plots
 
 plot_bulk_violin() supports side-by-side splits by default or separate
 facets with split_layout = "facet". Use replicate_col to average repeated
-observations and show_stats = FALSE for plots without Wilcoxon tests.
-The result contains plot and stats. See README.md for the example.
+observations. The default stat_method = "wilcox.test" compares ranks.
+Choose stat_method = "t.test" for Welch's comparison of group means.
+Both tests are two-sided and unpaired. Shared replicate IDs cause a
+comparison to be skipped. Check Test, Statistic and Test_status in
+the returned stats table. Set show_stats = FALSE for a plot alone
+with an empty stats table. See README.md for a worked example.
 
 Single-cell pairwise limma
 
