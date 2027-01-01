@@ -126,8 +126,8 @@ only when needed:
   observations.
 - Seaborn for grouped expression and sample-level abundance violin plots.
   Use Seaborn 0.13 or newer for `plot_gene_violin_with_stats()`.
-- statsmodels when Benjamini-Hochberg adjustment is requested for violin-plot
-  or donor-level expression comparisons.
+- statsmodels for valid tests in `plot_gene_violin_with_stats()` and for
+  optional Benjamini-Hochberg adjustment in other expression comparisons.
 
 Install packages in the analysis environment appropriate for the study. This
 repository does not pin an environment or alter raw input data automatically.
@@ -184,7 +184,7 @@ from Python.scRNAseq_preprocessing import (
 | Gene expression UMAP | `plot_anndata_gene_umap()` | Maps one gene per panel with individual or shared colour limits. | Figure and one plotting axis per gene. |
 | UMAP visualization | `plot_anndata_group_umap()` | Plots one or more categorical UMAP panels, including split and highlight modes. | Figure and axes array. |
 | Composition visualization | `plot_adata_stacked_bar()` | Calculates and plots cell-composition percentages from `adata.obs`. | Figure and axes; optionally the percentage table. |
-| Expression by condition | `plot_gene_violin_with_stats()` | Plots one gene by cell type and optionally compares replicate means between conditions. | Figure, axis, cell table and test table. |
+| Expression by condition | `plot_gene_violin_with_stats()` | Plots one gene by cell type and compares replicate means or individual cells. | Figure, axis, cell table and test table with raw P values and FDR. |
 | Expression visualization | `plot_seurat_violins()` | Draws grouped gene-expression violins with optional points, boxes, and exploratory tests. | Statistics table, figure, and axes; optionally extracted expression data. |
 | Sample-level abundance visualization | `plot_at2_age_cell_style()` | Compares young and old sample-level AT2 percentages with violins, box plots, replicate points, and a Mann-Whitney test. | Plotting table, figure, axis, and test result. |
 | Donor-level expression visualization | `plot_gene_expression_by_age()` | Aggregates cells to donor means and compares two age groups without cell-level pseudoreplication. | Donor table, statistics table, figure, and axes. |
@@ -711,14 +711,27 @@ columns and use a unique ID for each independent biological replicate.
 fig, ax, plot_df, stats_df = plot_gene_violin_with_stats(
     adata, "Cd74", celltype_col="CellType", diet_col="Diet",
     replicate_col="MouseID", comparisons=[("LFD", "HFD")],
+    min_cells=10, min_replicates=2, adjust_p=True, show_ns=False,
     save="outputs/Cd74_by_diet.pdf",
 )
 ```
 
-Violins show cells. Each two-sided Mann–Whitney U test compares replicate
-means within one cell type. `N1` and `N2` count replicates. P values are
-unadjusted and missing if either group has fewer than two replicates.
-With one condition or no comparisons, `stats_df` is empty.
+Violins show individual cells. In this example, each mouse contributes one
+mean per cell type if it has at least 10 cells of that type. Each condition
+needs at least two qualifying mice for the two-sided Mann–Whitney U test.
+The thresholds affect testing only. Insufficient groups yield missing P values.
+
+**Omitting `replicate_col` switches requested comparisons to exploratory
+cell-level tests.** Cells from the same mouse can be correlated. This mode
+requires at least `max(2, min_cells)` cells per group. Check `Stats_level` to
+see whether `N1` and `N2` count cells or replicates.
+
+`stats_df` includes group means and medians, group 2 minus group 1 mean
+difference, U statistic, raw P value and Benjamini–Hochberg FDR across all
+valid tests in this call. Set `adjust_p=True` to display FDR. With
+`show_ns=False`, only displayed values below 0.05 get brackets. With one
+condition or no comparisons, `stats_df` is empty. Use keywords for arguments
+after `comparisons` because the new options change positional ordering.
 
 ### Reusable palettes
 

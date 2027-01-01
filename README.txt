@@ -106,11 +106,21 @@ For independent replicates, use unique IDs across conditions, for example
     fig, ax, plot_df, stats_df = plot_gene_violin_with_stats(
         adata, "Cd74", celltype_col="CellType", diet_col="Diet",
         replicate_col="MouseID", comparisons=[("LFD", "HFD")],
+        min_cells=10, min_replicates=2, adjust_p=True, show_ns=False,
     )
 
-Violins show cells. Two-sided Mann-Whitney U tests compare replicate means
-within each cell type. P values are unadjusted and missing if either group
-has fewer than two replicates. DIET_COLORS supplies LFD, NCD and HFD colours.
+Violins show cells. This example compares mouse means within each cell type
+using two-sided Mann-Whitney U tests. It requires 10 cells per mouse and
+two qualifying mice per condition. These thresholds only affect testing.
+Omitting replicate_col switches requested tests to individual cells. Use
+this only for exploration because cells from one mouse may be correlated.
+Cell tests require at least max(2, min_cells) cells per group.
+
+Valid tests require statsmodels. Results include raw P values and BH FDR
+across valid comparisons in the call. adjust_p=True displays FDR and
+show_ns=False hides brackets unless the displayed value is below 0.05.
+Use keywords after comparisons because the argument order has changed.
+Stored condition colours take precedence over the DIET_COLORS fallback.
 
 R bulk RNA-seq workflow
 

@@ -7010,18 +7010,31 @@ def plot_seurat_violins(
 def plot_gene_violin_with_stats(
     adata,
     gene,
+
+    # ----------------------------------------------------------
+    # Metadata
+    # ----------------------------------------------------------
     celltype_col="CellType",
     diet_col=None,
     replicate_col=None,
 
+    # ----------------------------------------------------------
     # Category order
+    # ----------------------------------------------------------
     diet_order=None,
     celltype_order=None,
 
+    # ----------------------------------------------------------
     # Statistical comparisons
+    # ----------------------------------------------------------
     comparisons=None,
+    adjust_p=False,
+    min_cells=1,
+    min_replicates=2,
 
+    # ----------------------------------------------------------
     # Appearance
+    # ----------------------------------------------------------
     palette=None,
     celltype_palette=None,
     figsize=(8.5, 4.8),
@@ -7030,7 +7043,9 @@ def plot_gene_violin_with_stats(
     linewidth=0.8,
     title=None,
 
+    # ----------------------------------------------------------
     # Font sizes
+    # ----------------------------------------------------------
     title_size=14,
     axis_label_size=12,
     xtick_size=11,
@@ -7039,16 +7054,34 @@ def plot_gene_violin_with_stats(
     legend_text_size=10,
     stats_text_size=8,
 
+    # ----------------------------------------------------------
     # Statistical annotation
+    # ----------------------------------------------------------
     use_stars=False,
+    show_ns=True,
     bracket_linewidth=0.8,
     bracket_spacing=0.11,
-    show_points=False,
+    bracket_height=0.025,
+    bracket_text_gap=0.008,
 
+    # ----------------------------------------------------------
+    # Individual cell points
+    # ----------------------------------------------------------
+    show_points=False,
+    point_size=0.5,
+    point_alpha=0.15,
+    rasterized=True,
+
+    # ----------------------------------------------------------
     # Output
+    # ----------------------------------------------------------
     save=None,
+    dpi=600,
+    transparent=False,
+    show=True,
+    verbose=True
 ) -> tuple[Figure, Axes, pd.DataFrame, pd.DataFrame]:
-    """Plot cell-level expression and compare independent biological replicates.
+    """Plot cell-level expression and compare conditions within cell types.
 
     Parameters
     ----------
@@ -7062,8 +7095,9 @@ def plot_gene_violin_with_stats(
     diet_col : str or None
         Experimental condition column. Omit to plot by cell type alone.
     replicate_col : str or None
-        Biological replicate ID column required for comparisons. Each ID
-        must belong to only one condition across retained cells.
+        Supply a biological replicate ID to compare replicate means. IDs
+        must be unique across conditions. None selects exploratory tests
+        on individual cells, which may be correlated within replicates.
     diet_order : sequence of str or None
         Conditions to keep in display order. For Diet containing only LFD,
         NCD or HFD, use that order by default. Otherwise use categorical
@@ -7074,9 +7108,19 @@ def plot_gene_violin_with_stats(
     comparisons : iterable of pairs of str or None
         Condition pairs to test within each cell type. Omit to skip tests.
         Ignored when fewer than two conditions remain.
+    adjust_p : bool
+        Display Benjamini-Hochberg FDR instead of raw P values. Both are
+        returned for all valid tests across cell types and pairs in this call.
+    min_cells : int
+        Minimum cells per replicate, condition and cell type for a replicate
+        mean to enter testing. Cell-level tests require at least the larger
+        of two and min_cells per group. Violins retain all eligible cells.
+    min_replicates : int
+        Minimum qualifying replicates per group for replicate tests, at least two.
     palette : dict, sequence, str or None
         Seaborn colours for conditions or, with one condition, cell types.
-        Defaults to DIET_COLORS for known diets and Set2 for other conditions.
+        For multiple conditions, prefer stored categorical colours in adata.uns,
+        then DIET_COLORS for known diets, otherwise Set2.
     celltype_palette : dict, sequence, str or None
         Single-condition override. Without an applicable palette, use
         categorical colours from adata.uns when available, otherwise Set2.
@@ -7101,29 +7145,49 @@ def plot_gene_violin_with_stats(
     stats_text_size : float
         Comparison annotation size in points.
     use_stars : bool
-        Display significance stars instead of numeric unadjusted P values.
+        Display stars based on the selected P value or FDR.
+    show_ns : bool
+        If False, draw brackets only for displayed values below 0.05.
+        All requested comparisons remain in the results.
     bracket_linewidth : float
         Comparison bracket width in points.
     bracket_spacing : float
         Vertical bracket spacing as a fraction of the expression range.
+    bracket_height, bracket_text_gap : float
+        Bracket height and label offset as fractions of the expression range.
     show_points : bool
         Overlay jittered individual cells.
+    point_size : float
+        Marker size for the cell overlay in points.
+    point_alpha : float
+        Cell overlay opacity from zero to one.
+    rasterized : bool
+        Rasterize overlaid cells in vector output.
     save : str or Path or None
-        Optional output path. Create parent directories and save at 600 dpi
-        before displaying the figure.
+        Optional output path. Missing parent directories are created.
+    dpi : int
+        Resolution for raster images and rasterized points, default 600.
+    transparent : bool
+        Use a transparent background on export instead of white.
+    show : bool
+        Display the figure after any export.
+    verbose : bool
+        Print the testing mode, any cell-level warning and the saved path.
 
     Returns
     -------
     fig : matplotlib.figure.Figure
-        Displayed figure.
+        Figure returned even when show is False.
     ax : matplotlib.axes.Axes
         Axis containing the violins and any comparison brackets.
     plot_df : pandas.DataFrame
         Selected observation columns and Expression, one row per retained
         cell with complete annotations and finite expression.
     stats_df : pandas.DataFrame
-        Gene, CellType, Group1, Group2, replicate counts N1 and N2, P_value
-        and Significance per comparison. Empty when tests are disabled.
+        One row per gene, cell type and condition pair. Stats_level identifies
+        whether N1 and N2 count cells or qualifying replicates. Includes means,
+        medians, Mean_difference (group 2 minus group 1), U_statistic, P_value,
+        FDR, P_display and Significance. Empty when testing is disabled.
 
     Raises
     ------
@@ -7133,9 +7197,9 @@ def plot_gene_violin_with_stats(
 
     Notes
     -----
-    Requires seaborn >= 0.13. Two-sided Mann-Whitney U tests use one mean
-    per biological replicate within each cell type. P values are unadjusted
-    and missing if either group has fewer than two replicates.
+    Requires seaborn >= 0.13 and statsmodels for valid comparisons. Two-sided
+    Mann-Whitney U tests report missing statistics and P values when either
+    group falls below the relevant sample size threshold.
     """
     import seaborn as sns
     from scipy.stats import mannwhitneyu
@@ -7145,7 +7209,9 @@ def plot_gene_violin_with_stats(
     # ==========================================================
 
     if adata.raw is None:
-        raise ValueError("adata.raw is not available.")
+        raise ValueError(
+            "adata.raw is not available."
+        )
 
     if gene not in adata.raw.var_names:
         raise ValueError(
@@ -7175,6 +7241,16 @@ def plot_gene_violin_with_stats(
             f"Missing columns in adata.obs: {missing_cols}"
         )
 
+    if min_cells < 1:
+        raise ValueError(
+            "min_cells must be at least 1."
+        )
+
+    if min_replicates < 2:
+        raise ValueError(
+            "min_replicates must be at least 2."
+        )
+
     # ==========================================================
     # 2. Extract gene expression from adata.raw
     # ==========================================================
@@ -7182,8 +7258,11 @@ def plot_gene_violin_with_stats(
     X = adata.raw[:, gene].X
 
     if sparse.issparse(X):
+
         expression = X.toarray().ravel()
+
     else:
+
         expression = np.asarray(X).ravel()
 
     if len(expression) != adata.n_obs:
@@ -7249,10 +7328,14 @@ def plot_gene_violin_with_stats(
 
     # Retain observed cell types only
 
+    observed_celltypes = set(
+        plot_df[celltype_col].unique()
+    )
+
     celltype_order = list(dict.fromkeys(
         str(ct)
         for ct in celltype_order
-        if str(ct) in plot_df[celltype_col].unique()
+        if str(ct) in observed_celltypes
     ))
 
     if not celltype_order:
@@ -7277,8 +7360,6 @@ def plot_gene_violin_with_stats(
             observed_diets = set(
                 plot_df[diet_col].unique()
             )
-
-            # Default diet order
 
             if (
                 diet_col == "Diet"
@@ -7309,10 +7390,16 @@ def plot_gene_violin_with_stats(
                     plot_df[diet_col].unique()
                 )
 
+        # Retain observed conditions
+
+        observed_diets = set(
+            plot_df[diet_col].unique()
+        )
+
         diet_order = list(dict.fromkeys(
             str(d)
             for d in diet_order
-            if str(d) in plot_df[diet_col].unique()
+            if str(d) in observed_diets
         ))
 
         if not diet_order:
@@ -7334,7 +7421,7 @@ def plot_gene_violin_with_stats(
 
         diet_order = []
 
-    # Remove cell types absent after condition filtering
+    # Remove absent cell types after condition filtering
 
     celltype_order = [
         ct for ct in celltype_order
@@ -7353,7 +7440,7 @@ def plot_gene_violin_with_stats(
         )
 
     # ----------------------------------------------------------
-    # Determine whether multiple conditions are available
+    # Determine single or multiple conditions
     # ----------------------------------------------------------
 
     multiple_groups = len(diet_order) > 1
@@ -7372,11 +7459,43 @@ def plot_gene_violin_with_stats(
     # 6. Determine colour palette
     # ==========================================================
 
+    def get_anndata_palette(adata, col):
+
+        color_key = f"{col}_colors"
+
+        original = adata.obs[col]
+
+        if (
+            color_key in adata.uns
+            and isinstance(
+                original.dtype,
+                pd.CategoricalDtype
+            )
+            and len(adata.uns[color_key])
+            == len(original.cat.categories)
+        ):
+
+            return dict(
+                zip(
+                    original.cat.categories.astype(str),
+                    adata.uns[color_key]
+                )
+            )
+
+        return None
+
     if multiple_groups:
 
         # ------------------------------------------------------
-        # Multiple conditions: colour by experimental condition
+        # Multiple conditions: colour by condition
         # ------------------------------------------------------
+
+        if palette is None:
+
+            palette = get_anndata_palette(
+                adata,
+                diet_col
+            )
 
         if palette is None:
 
@@ -7385,18 +7504,6 @@ def plot_gene_violin_with_stats(
             ):
 
                 palette = DIET_COLORS
-
-            else:
-
-                palette = dict(
-                    zip(
-                        diet_order,
-                        sns.color_palette(
-                            "Set2",
-                            n_colors=len(diet_order)
-                        )
-                    )
-                )
 
     else:
 
@@ -7413,42 +7520,26 @@ def plot_gene_violin_with_stats(
             and not set(celltype_order).intersection(palette)
         ):
 
-            color_key = f"{celltype_col}_colors"
+            palette = get_anndata_palette(
+                adata,
+                celltype_col
+            )
 
-            original = adata.obs[celltype_col]
+    # Default fallback palette
 
-            # Retrieve previously assigned Scanpy colours
+    if palette is None:
 
-            if (
-                color_key in adata.uns
-                and isinstance(
-                    original.dtype,
-                    pd.CategoricalDtype
+        palette = dict(
+            zip(
+                hue_order,
+                sns.color_palette(
+                    "Set2",
+                    n_colors=len(hue_order)
                 )
-                and len(adata.uns[color_key])
-                == len(original.cat.categories)
-            ):
+            )
+        )
 
-                palette = dict(
-                    zip(
-                        original.cat.categories.astype(str),
-                        adata.uns[color_key]
-                    )
-                )
-
-            else:
-
-                palette = dict(
-                    zip(
-                        celltype_order,
-                        sns.color_palette(
-                            "Set2",
-                            n_colors=len(celltype_order)
-                        )
-                    )
-                )
-
-    # Validate colours
+    # Validate palette
 
     if isinstance(palette, dict):
 
@@ -7490,31 +7581,29 @@ def plot_gene_violin_with_stats(
                 or g2 not in diet_order
                 or g1 == g2
             ):
+
                 raise ValueError(
                     f"Invalid comparison: {(g1, g2)}. "
                     f"Available groups: {diet_order}"
                 )
 
-    if comparisons and replicate_col is None:
-
-        raise ValueError(
-            "Please provide replicate_col for "
-            "biological replicate-level statistical testing."
-        )
-
     # ==========================================================
     # 8. Helper functions
     # ==========================================================
 
-    def format_pvalue(p):
+    def format_pvalue(p, adjusted=False):
 
         if pd.isna(p):
             return "NA"
 
-        if p < 0.0001:
-            return "P < 0.0001"
+        prefix = "FDR" if adjusted else "P"
 
-        return f"P = {p:.4f}".rstrip("0").rstrip(".")
+        if p < 0.0001:
+            return f"{prefix} < 0.0001"
+
+        value = f"{p:.4f}".rstrip("0").rstrip(".")
+
+        return f"{prefix} = {value}"
 
     def p_to_stars(p):
 
@@ -7537,57 +7626,274 @@ def plot_gene_violin_with_stats(
             return "ns"
 
     # ==========================================================
-    # 9. Statistical testing dataframe
+    # 9. Prepare statistical testing dataframe
     # ==========================================================
 
     if comparisons:
 
-        # One mean expression value per biological replicate,
-        # within each cell type and experimental condition.
+        if replicate_col is not None:
 
-        stat_df = (
-            plot_df
-            .groupby(
-                [
-                    replicate_col,
-                    celltype_col,
-                    diet_col
-                ],
-                observed=True
-            )["Expression"]
-            .mean()
-            .reset_index()
-        )
+            # --------------------------------------------------
+            # Biological replicate-level testing
+            # --------------------------------------------------
 
-        # Check independence of biological replicates
-
-        replicate_groups = (
-            stat_df
-            .groupby(
-                replicate_col,
-                observed=True
-            )[diet_col]
-            .nunique()
-        )
-
-        if replicate_groups.gt(1).any():
-
-            raise ValueError(
-                "Replicate IDs occur in multiple conditions. "
-                "Check for paired samples or reused mouse IDs."
+            stat_df = (
+                plot_df
+                .groupby(
+                    [
+                        replicate_col,
+                        celltype_col,
+                        diet_col
+                    ],
+                    observed=True
+                )
+                .agg(
+                    Expression=("Expression", "mean"),
+                    N_cells=("Expression", "size")
+                )
+                .reset_index()
             )
 
-        print(
-            f"Statistics based on replicate-level means: "
-            f"{replicate_col}"
-        )
+            # Check independence of replicate IDs
+
+            replicate_groups = (
+                stat_df
+                .groupby(
+                    replicate_col,
+                    observed=True
+                )[diet_col]
+                .nunique()
+            )
+
+            if replicate_groups.gt(1).any():
+
+                raise ValueError(
+                    "Replicate IDs occur in multiple conditions. "
+                    "Check for paired samples or reused IDs."
+                )
+
+            # Minimum cells per biological replicate
+
+            stat_df = stat_df.loc[
+                stat_df["N_cells"] >= min_cells
+            ].copy()
+
+            stats_level = "Replicate"
+
+            minimum_n = min_replicates
+
+            if verbose:
+
+                print(
+                    "Statistics based on biological "
+                    "replicate-level means."
+                )
+
+                print(
+                    f"Replicate column: {replicate_col}"
+                )
+
+                print(
+                    f"Minimum cells per replicate: {min_cells}"
+                )
+
+        else:
+
+            # --------------------------------------------------
+            # Cell-level testing
+            # --------------------------------------------------
+
+            stat_df = plot_df.copy()
+
+            stats_level = "Cell"
+
+            minimum_n = max(2, min_cells)
+
+            if verbose:
+
+                print(
+                    "WARNING: Statistics based on individual cells."
+                )
+
+                print(
+                    "Potential pseudoreplication. "
+                    "Use for exploratory analysis only."
+                )
 
     else:
 
         stat_df = None
 
+        stats_level = None
+
+        minimum_n = 0
+
+        if verbose:
+
+            print(
+                "No statistical comparisons requested."
+            )
+
     # ==========================================================
-    # 10. Create violin plot
+    # 10. Perform pairwise statistical comparisons
+    # ==========================================================
+
+    stats_results = []
+
+    if comparisons:
+
+        for ct in celltype_order:
+
+            sub = stat_df[
+                stat_df[celltype_col] == ct
+            ]
+
+            for g1, g2 in comparisons:
+
+                v1 = sub.loc[
+                    sub[diet_col] == g1,
+                    "Expression"
+                ].dropna().to_numpy()
+
+                v2 = sub.loc[
+                    sub[diet_col] == g2,
+                    "Expression"
+                ].dropna().to_numpy()
+
+                # ------------------------------------------------
+                # Mann-Whitney U test
+                # ------------------------------------------------
+
+                if (
+                    len(v1) < minimum_n
+                    or len(v2) < minimum_n
+                ):
+
+                    statistic = np.nan
+                    p = np.nan
+
+                else:
+
+                    statistic, p = mannwhitneyu(
+                        v1,
+                        v2,
+                        alternative="two-sided"
+                    )
+
+                # ------------------------------------------------
+                # Expression summary
+                # ------------------------------------------------
+
+                mean1 = (
+                    np.mean(v1)
+                    if len(v1) > 0
+                    else np.nan
+                )
+
+                mean2 = (
+                    np.mean(v2)
+                    if len(v2) > 0
+                    else np.nan
+                )
+
+                median1 = (
+                    np.median(v1)
+                    if len(v1) > 0
+                    else np.nan
+                )
+
+                median2 = (
+                    np.median(v2)
+                    if len(v2) > 0
+                    else np.nan
+                )
+
+                # ------------------------------------------------
+                # Store statistical results
+                # ------------------------------------------------
+
+                stats_results.append({
+
+                    "Gene": gene,
+
+                    "CellType": ct,
+
+                    "Stats_level": stats_level,
+
+                    "Group1": g1,
+                    "Group2": g2,
+
+                    "N1": len(v1),
+                    "N2": len(v2),
+
+                    "Mean1": mean1,
+                    "Mean2": mean2,
+
+                    "Median1": median1,
+                    "Median2": median2,
+
+                    "Mean_difference": mean2 - mean1,
+
+                    "U_statistic": statistic,
+
+                    "P_value": p
+                })
+
+    stats_df = pd.DataFrame(
+        stats_results,
+        columns=[
+            "Gene",
+            "CellType",
+            "Stats_level",
+            "Group1",
+            "Group2",
+            "N1",
+            "N2",
+            "Mean1",
+            "Mean2",
+            "Median1",
+            "Median2",
+            "Mean_difference",
+            "U_statistic",
+            "P_value"
+        ]
+    )
+
+    # ==========================================================
+    # 11. Multiple testing correction
+    # ==========================================================
+
+    stats_df["FDR"] = np.nan
+
+    if not stats_df.empty:
+
+        valid = stats_df["P_value"].notna()
+
+        if valid.any():
+
+            from statsmodels.stats.multitest import multipletests
+
+            stats_df.loc[valid, "FDR"] = multipletests(
+                stats_df.loc[valid, "P_value"],
+                method="fdr_bh"
+            )[1]
+
+    # Determine values used for annotation
+
+    if adjust_p:
+
+        stats_df["P_display"] = stats_df["FDR"]
+
+    else:
+
+        stats_df["P_display"] = stats_df["P_value"]
+
+    stats_df["Significance"] = (
+        stats_df["P_display"].apply(p_to_stars)
+    )
+
+    # ==========================================================
+    # 12. Create violin plot
     # ==========================================================
 
     with sns.axes_style("white"):
@@ -7643,31 +7949,32 @@ def plot_gene_violin_with_stats(
                 for x in hue_order
             },
 
-            size=0.5,
-            alpha=0.15,
+            size=point_size,
+            alpha=point_alpha,
             jitter=True,
 
             legend=False,
-            rasterized=True,
+            rasterized=rasterized,
 
             ax=ax
         )
 
     # ==========================================================
-    # 11. Title and axis formatting
+    # 13. Title and axis formatting
     # ==========================================================
 
     ax.set_title(
         gene if title is None else title,
         fontsize=title_size,
         fontweight="bold",
+        fontstyle="italic",
         pad=10
     )
 
     ax.set_xlabel("")
 
     ax.set_ylabel(
-        "Expression",
+        "Normalized expression",
         fontsize=axis_label_size,
         labelpad=6
     )
@@ -7688,7 +7995,7 @@ def plot_gene_violin_with_stats(
         label.set_horizontalalignment("right")
 
     # ==========================================================
-    # 12. Legend
+    # 14. Legend
     # ==========================================================
 
     if multiple_groups:
@@ -7721,7 +8028,7 @@ def plot_gene_violin_with_stats(
             legend.remove()
 
     # ==========================================================
-    # 13. Publication-style appearance
+    # 15. Publication-style appearance
     # ==========================================================
 
     ax.grid(False)
@@ -7739,22 +8046,29 @@ def plot_gene_violin_with_stats(
     )
 
     # ==========================================================
-    # 14. Pairwise statistical comparisons
+    # 16. Pairwise statistical annotations
     # ==========================================================
 
-    y_min = plot_df["Expression"].min()
-    y_max = plot_df["Expression"].max()
+    y_min = float(
+        plot_df["Expression"].min()
+    )
+
+    y_max = float(
+        plot_df["Expression"].max()
+    )
 
     y_range = y_max - y_min
 
     if y_range <= 0:
-        y_range = max(abs(y_max), 1.0)
 
-    stats_results = []
+        y_range = max(
+            abs(y_max),
+            1.0
+        )
 
     max_bracket_y = y_max + 0.05 * y_range
 
-    if comparisons:
+    if not stats_df.empty:
 
         n_hue = len(diet_order)
 
@@ -7774,16 +8088,25 @@ def plot_gene_violin_with_stats(
 
         for i, ct in enumerate(celltype_order):
 
-            sub = stat_df[
-                stat_df[celltype_col] == ct
-            ]
-
             plot_sub = plot_df[
                 plot_df[celltype_col] == ct
             ]
 
-            if plot_sub.empty:
+            stat_sub = stats_df[
+                stats_df["CellType"] == ct
+            ].copy()
+
+            if plot_sub.empty or stat_sub.empty:
+
                 continue
+
+            # Remove non-significant comparisons if requested
+
+            if not show_ns:
+
+                stat_sub = stat_sub[
+                    stat_sub["P_display"] < 0.05
+                ].copy()
 
             ct_ymax = plot_sub["Expression"].max()
 
@@ -7791,41 +8114,34 @@ def plot_gene_violin_with_stats(
 
             step = bracket_spacing * y_range
 
-            bracket_height = 0.025 * y_range
+            h = bracket_height * y_range
 
-            for j, (g1, g2) in enumerate(comparisons):
+            for j, (_, result) in enumerate(
+                stat_sub.iterrows()
+            ):
 
-                v1 = sub.loc[
-                    sub[diet_col] == g1,
-                    "Expression"
-                ].dropna().values
+                g1 = result["Group1"]
+                g2 = result["Group2"]
 
-                v2 = sub.loc[
-                    sub[diet_col] == g2,
-                    "Expression"
-                ].dropna().values
+                p = result["P_display"]
 
                 # ------------------------------------------------
-                # Statistical testing
+                # Statistical label
                 # ------------------------------------------------
 
-                if len(v1) < 2 or len(v2) < 2:
+                if pd.isna(p):
 
-                    p = np.nan
-                    label = "n < 2"
+                    label = f"n < {minimum_n}"
+
+                elif use_stars:
+
+                    label = p_to_stars(p)
 
                 else:
 
-                    _, p = mannwhitneyu(
-                        v1,
-                        v2,
-                        alternative="two-sided"
-                    )
-
-                    label = (
-                        p_to_stars(p)
-                        if use_stars
-                        else format_pvalue(p)
+                    label = format_pvalue(
+                        p,
+                        adjusted=adjust_p
                     )
 
                 # ------------------------------------------------
@@ -7836,12 +8152,13 @@ def plot_gene_violin_with_stats(
                 x2 = i + hue_positions[g2]
 
                 y = base_y + j * step
-                h = bracket_height
 
                 # Draw bracket
 
                 ax.plot(
+
                     [x1, x1, x2, x2],
+
                     [y, y + h, y + h, y],
 
                     linewidth=bracket_linewidth,
@@ -7852,8 +8169,10 @@ def plot_gene_violin_with_stats(
                 # Draw statistical annotation
 
                 ax.text(
+
                     (x1 + x2) / 2,
-                    y + h + 0.008 * y_range,
+
+                    y + h + bracket_text_gap * y_range,
 
                     label,
 
@@ -7868,29 +8187,12 @@ def plot_gene_violin_with_stats(
 
                 max_bracket_y = max(
                     max_bracket_y,
-                    y + h + 0.05 * y_range
+                    y + h + bracket_text_gap * y_range
+                    + 0.07 * y_range
                 )
 
-                # Save statistical results
-
-                stats_results.append({
-
-                    "Gene": gene,
-                    "CellType": ct,
-
-                    "Group1": g1,
-                    "Group2": g2,
-
-                    "N1": len(v1),
-                    "N2": len(v2),
-
-                    "P_value": p,
-
-                    "Significance": p_to_stars(p)
-                })
-
     # ==========================================================
-    # 15. Adjust Y-axis
+    # 17. Adjust Y-axis
     # ==========================================================
 
     ax.set_ylim(
@@ -7899,52 +8201,47 @@ def plot_gene_violin_with_stats(
     )
 
     # ==========================================================
-    # 16. Layout and save
+    # 18. Layout and save
     # ==========================================================
 
-    if multiple_groups:
-
-        fig.tight_layout(
-            rect=[0, 0, 0.85, 1]
-        )
-
-    else:
-
-        fig.tight_layout()
+    fig.tight_layout()
 
     if save is not None:
 
-        Path(save).parent.mkdir(
+        save = Path(save)
+
+        save.parent.mkdir(
             parents=True,
             exist_ok=True
         )
 
         fig.savefig(
+
             save,
-            dpi=600,
+
+            dpi=dpi,
             bbox_inches="tight",
-            facecolor="white"
+
+            transparent=transparent,
+
+            facecolor=(
+                "none"
+                if transparent
+                else "white"
+            )
         )
 
-    plt.show()
+        if verbose:
+
+            print(f"Saved: {save}")
 
     # ==========================================================
-    # 17. Return results
+    # 19. Show and return
     # ==========================================================
 
-    stats_df = pd.DataFrame(
-        stats_results,
-        columns=[
-            "Gene",
-            "CellType",
-            "Group1",
-            "Group2",
-            "N1",
-            "N2",
-            "P_value",
-            "Significance"
-        ]
-    )
+    if show:
+
+        plt.show()
 
     return fig, ax, plot_df, stats_df
 
