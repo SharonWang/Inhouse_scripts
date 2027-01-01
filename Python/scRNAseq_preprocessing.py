@@ -32,6 +32,7 @@ __all__ = [
     "CELLRANGER_QC_COLORS",
     "CELLRANGER_QC_REFERENCE_COLORS",
     "DIET_COLORS",
+    "GENE_UMAP_COLORS",
     "MHCII_GROUP_COLORS",
     "WT_CKO_COLORS",
     "aggregate_pseudobulk_counts",
@@ -45,6 +46,7 @@ __all__ = [
     "ordmag_filter",
     "plot_at2_age_cell_style",
     "plot_adata_stacked_bar",
+    "plot_anndata_gene_umap",
     "plot_anndata_group_umap",
     "plot_gene_expression_by_age",
     "plot_gene_violin_with_stats",
@@ -92,6 +94,12 @@ DIET_COLORS = {
     "HFD": "#86B29E",
 }
 """Reusable diet colours for condition-level expression plots."""
+
+
+GENE_UMAP_COLORS = (
+    "#E9E2F2", "#D5CBE8", "#B39DDB", "#9067B5", "#713B96", "#4A176B",
+)
+"""Low-to-high expression colours for continuous gene UMAPs."""
 
 
 MHCII_GROUP_COLORS = {
@@ -4758,6 +4766,1021 @@ def plot_anndata_group_umap(
         fig.savefig(save, dpi=dpi, transparent=transparent)
 
     return fig, axes_array
+
+
+def plot_anndata_gene_umap(
+    adata,
+    genes,
+
+    # Expression source
+    use_raw=True,
+    layer=None,
+    embedding_key="X_umap",
+
+    # Panel layout
+    ncols=None,
+    width_cm=4,
+    height_cm=4,
+    top_cm=0.9,
+    bottom_cm=0.2,
+    left_cm=0.2,
+    right_cm=0.2,
+    hspace_cm=0.6,
+    wspace_cm=0.6,
+
+    # Cell appearance
+    point_size=4,
+    point_alpha=0.8,
+    sort_order=True,
+    rasterized=False,
+
+    # Expression colours
+    cmap=None,
+    zero_color="#E5E5E5",
+    zero_alpha=None,
+    vmin=0,
+    vmax="p99.5",
+    positive_only=False,
+    shared_color_scale=False,
+
+    # UMAP coordinates
+    shared_limits=True,
+    xlim=None,
+    ylim=None,
+    axis_padding=0.05,
+    equal_aspect=True,
+    show_axis=False,
+
+    # Gene title
+    show_title=True,
+    title_size=9,
+    title_weight="normal",
+    title_style="italic",
+    title_pad=4,
+
+    # Colour bar
+    colorbar=True,
+    colorbar_width_cm=0.15,
+    colorbar_gap_cm=0.12,
+    colorbar_space_cm=0.8,
+    colorbar_height=0.55,
+    colorbar_tick_size=7,
+    colorbar_n_ticks=3,
+    colorbar_label=None,
+    colorbar_label_size=7,
+
+    # Output
+    save=None,
+    dpi=600,
+    transparent=True,
+    show=True,
+    verbose=True
+) -> tuple[Figure, np.ndarray]:
+    """Draw one expression panel per gene on an existing AnnData embedding.
+
+    Parameters
+    ----------
+    adata : AnnData
+        Cells with embedding coordinates in obsm and dense or sparse expression.
+    genes : str or iterable of str
+        Unique feature names in panel order, matched exactly in the chosen source.
+    use_raw : bool
+        Use raw.X by default. Set False to use X when no layer is specified.
+    layer : str or None
+        Named layer to use in preference to both raw.X and X.
+    embedding_key : str
+        Key in obsm whose first two columns supply horizontal and vertical coordinates.
+    ncols : int or None
+        Maximum panels per row. None places all genes in one row.
+    width_cm, height_cm : float
+        Width and height of each plotting area in centimetres, excluding margins.
+    top_cm : float
+        Space above each panel for its title, in centimetres.
+    bottom_cm, left_cm, right_cm : float
+        Outer figure margins in centimetres on the corresponding sides.
+    hspace_cm, wspace_cm : float
+        Vertical gap between rows and horizontal gap between columns in centimetres.
+    point_size : float
+        Marker area in squared points.
+    point_alpha : float
+        Cell opacity from zero (transparent) to one (opaque).
+    sort_order : bool
+        Draw higher expression last so it remains visible in dense regions.
+    rasterized : bool
+        Rasterize points in vector exports while keeping text and axes as vectors.
+    cmap : str, list, tuple, matplotlib.colors.Colormap or None
+        Registered map name, colour sequence or colormap. Defaults to the
+        light-to-dark purple GENE_UMAP_COLORS gradient.
+    zero_color : colour or None
+        Background colour for exact zeros. None maps zeros through the gradient.
+    zero_alpha : float or None
+        Opacity of separately drawn zeros. Defaults to point_alpha.
+    vmin, vmax : float, str, dict or None
+        Lower and upper colour limits. Use numbers, percentiles such as "p99.5",
+        or None for observed extrema. Per-gene dictionaries must cover every
+        requested gene. Values outside the limits use the endpoint colours.
+    positive_only : bool
+        Compute percentiles from positive values when present. This does not
+        remove any cells from the plot.
+    shared_color_scale : bool
+        Pool expression across genes for common limits. Incompatible with
+        gene-specific dictionaries.
+    shared_limits : bool
+        Use all finite coordinate pairs for common axes. If False, compute
+        limits separately using cells with finite expression for each gene.
+    xlim, ylim : pair of float or None
+        Explicit horizontal and vertical bounds overriding automatic limits.
+    axis_padding : float
+        Fraction of the coordinate range added to each end of automatic limits.
+    equal_aspect : bool
+        Use the same physical scale for both coordinate dimensions.
+    show_axis : bool
+        Display UMAP1 and UMAP2 labels and axis lines without ticks.
+    show_title : bool
+        Label each panel with its gene name.
+    title_size, title_pad : float
+        Gene label size and space above the plotting area in points.
+    title_weight, title_style : str
+        Matplotlib font weight and style for gene labels.
+    colorbar : bool
+        Draw a vertical colour bar beside each panel.
+    colorbar_width_cm, colorbar_gap_cm, colorbar_space_cm : float
+        Bar width, gap from the panel and extra room for labels in centimetres.
+    colorbar_height : float
+        Fraction of panel height occupied by the bar, greater than zero and at most one.
+    colorbar_tick_size : float
+        Tick label size in points.
+    colorbar_n_ticks : int
+        Maximum number of tick intervals requested from MaxNLocator.
+    colorbar_label : str or None
+        Optional label applied to each colour bar.
+    colorbar_label_size : float
+        Colour bar label size in points.
+    save : str or Path or None
+        Optional file path. Missing parent directories are created.
+    dpi : int
+        Output resolution for raster images and rasterized points.
+    transparent : bool
+        Save with a transparent background if True or a white background otherwise.
+    show : bool
+        Display the figure after any export.
+    verbose : bool
+        Print source, expression summaries, colour limits and export details.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        Figure containing all gene panels and optional colour bars.
+    axes : numpy.ndarray
+        One-dimensional array of plotting axes in gene order, excluding colour bars.
+
+    Raises
+    ------
+    ValueError
+        If the requested features, expression source, embedding, panel sizes
+        or colour limits are unavailable or invalid.
+    """
+    import matplotlib as mpl
+    from matplotlib.colors import LinearSegmentedColormap, Normalize
+
+    # ==========================================================
+    # 1. Check input
+    # ==========================================================
+
+    if isinstance(genes, str):
+        genes = [genes]
+
+    else:
+        genes = list(genes)
+
+    if len(genes) == 0:
+        raise ValueError("Please provide at least one gene.")
+
+    if len(genes) != len(set(genes)):
+        raise ValueError("Duplicated gene names detected.")
+
+    if embedding_key not in adata.obsm:
+        raise ValueError(
+            f"{embedding_key} not found in adata.obsm."
+        )
+
+    if width_cm <= 0 or height_cm <= 0:
+        raise ValueError(
+            "width_cm and height_cm must be positive."
+        )
+
+    if not 0 < colorbar_height <= 1:
+        raise ValueError(
+            "colorbar_height must be between 0 and 1."
+        )
+
+    if zero_alpha is None:
+        zero_alpha = point_alpha
+
+    # ==========================================================
+    # 2. Determine expression source
+    # ==========================================================
+
+    if layer is not None:
+
+        if layer not in adata.layers:
+            raise ValueError(
+                f"Layer '{layer}' not found in adata.layers."
+            )
+
+        expression_source = adata
+        gene_names = adata.var_names
+        source_name = f"adata.layers['{layer}']"
+
+    elif use_raw:
+
+        if adata.raw is None:
+            raise ValueError(
+                "adata.raw is unavailable. "
+                "Set use_raw=False to use adata.X."
+            )
+
+        expression_source = adata.raw
+        gene_names = adata.raw.var_names
+        source_name = "adata.raw.X"
+
+    else:
+
+        expression_source = adata
+        gene_names = adata.var_names
+        source_name = "adata.X"
+
+    missing_genes = [
+        gene for gene in genes
+        if gene not in gene_names
+    ]
+
+    if missing_genes:
+        raise ValueError(
+            f"Genes not found in {source_name}: {missing_genes}"
+        )
+
+    if not gene_names.is_unique:
+        raise ValueError(
+            "Gene identifiers must be unique."
+        )
+
+    # ==========================================================
+    # 3. Extract UMAP coordinates
+    # ==========================================================
+
+    coordinates = np.asarray(
+        adata.obsm[embedding_key]
+    )
+
+    if coordinates.ndim != 2 or coordinates.shape[1] < 2:
+        raise ValueError(
+            "UMAP embedding must contain at least two dimensions."
+        )
+
+    x = coordinates[:, 0]
+    y = coordinates[:, 1]
+
+    valid_coordinates = (
+        np.isfinite(x) &
+        np.isfinite(y)
+    )
+
+    if not valid_coordinates.any():
+        raise ValueError(
+            "No valid UMAP coordinates were found."
+        )
+
+    # ==========================================================
+    # 4. Extract gene expression
+    # ==========================================================
+
+    expression_dict = {}
+
+    for gene in genes:
+
+        if layer is not None:
+
+            X = adata[:, gene].layers[layer]
+
+        else:
+
+            X = expression_source[:, gene].X
+
+        if sparse.issparse(X):
+
+            expression = X.toarray().ravel()
+
+        else:
+
+            expression = np.asarray(X).ravel()
+
+        expression = expression.astype(float)
+
+        if len(expression) != adata.n_obs:
+            raise ValueError(
+                f"Unexpected expression dimensions for {gene}."
+            )
+
+        if not np.any(
+            np.isfinite(expression) & valid_coordinates
+        ):
+            raise ValueError(
+                f"No valid expression values for {gene}."
+            )
+
+        expression_dict[gene] = expression
+
+    # ==========================================================
+    # 5. Define default expression colour map
+    # ==========================================================
+
+    if cmap is None:
+
+        cmap = LinearSegmentedColormap.from_list(
+            "Gene_expression",
+            GENE_UMAP_COLORS,
+            N=256
+        )
+
+    elif isinstance(cmap, (list, tuple)):
+
+        cmap = LinearSegmentedColormap.from_list(
+            "Custom_gene_expression",
+            cmap,
+            N=256
+        )
+
+    elif isinstance(cmap, str):
+
+        cmap = mpl.colormaps.get_cmap(cmap)
+
+    # ==========================================================
+    # 6. Helper function for expression limits
+    # ==========================================================
+
+    def resolve_limit(
+        values,
+        limit,
+        gene=None,
+        positive_only=False,
+        upper=True
+    ):
+
+        values = np.asarray(values)
+
+        values = values[
+            np.isfinite(values)
+        ]
+
+        if isinstance(limit, dict):
+
+            if gene not in limit:
+                raise ValueError(
+                    f"No expression limit provided for {gene}."
+                )
+
+            limit = limit[gene]
+
+        if limit is None:
+
+            if upper:
+                return float(np.max(values))
+
+            return float(np.min(values))
+
+        if isinstance(limit, str):
+
+            if not limit.lower().startswith("p"):
+                raise ValueError(
+                    f"Invalid percentile specification: {limit}"
+                )
+
+            percentile = float(limit[1:])
+
+            if not 0 <= percentile <= 100:
+                raise ValueError(
+                    "Percentile must be between 0 and 100."
+                )
+
+            if positive_only:
+
+                positive_values = values[
+                    values > 0
+                ]
+
+                if len(positive_values) > 0:
+
+                    values = positive_values
+
+            return float(
+                np.percentile(values, percentile)
+            )
+
+        return float(limit)
+
+    # ==========================================================
+    # 7. Determine expression colour limits
+    # ==========================================================
+
+    expression_limits = {}
+
+    if shared_color_scale:
+
+        if isinstance(vmin, dict) or isinstance(vmax, dict):
+
+            raise ValueError(
+                "Gene-specific limits cannot be combined "
+                "with shared_color_scale=True."
+            )
+
+        pooled_expression = np.concatenate(
+            [
+                expression_dict[gene][valid_coordinates]
+                for gene in genes
+            ]
+        )
+
+        global_min = resolve_limit(
+            pooled_expression,
+            vmin,
+            positive_only=positive_only,
+            upper=False
+        )
+
+        global_max = resolve_limit(
+            pooled_expression,
+            vmax,
+            positive_only=positive_only,
+            upper=True
+        )
+
+        # Handle sparse expression or all-zero genes
+
+        if global_max <= global_min:
+
+            if isinstance(vmax, str) or vmax is None:
+
+                global_max = float(
+                    np.nanmax(
+                        pooled_expression[
+                            np.isfinite(pooled_expression)
+                        ]
+                    )
+                )
+
+                if global_max <= global_min:
+                    global_max = global_min + 1.0
+
+            else:
+
+                raise ValueError(
+                    "vmax must be greater than vmin."
+                )
+
+        for gene in genes:
+
+            expression_limits[gene] = (
+                global_min,
+                global_max
+            )
+
+    else:
+
+        for gene in genes:
+
+            expression = expression_dict[gene][
+                valid_coordinates
+            ]
+
+            gene_min = resolve_limit(
+                expression,
+                vmin,
+                gene=gene,
+                positive_only=positive_only,
+                upper=False
+            )
+
+            gene_max = resolve_limit(
+                expression,
+                vmax,
+                gene=gene,
+                positive_only=positive_only,
+                upper=True
+            )
+
+            # Handle genes with sparse expression
+
+            gene_vmax = (
+                vmax[gene]
+                if isinstance(vmax, dict)
+                else vmax
+            )
+
+            if gene_max <= gene_min:
+
+                if isinstance(gene_vmax, str) or gene_vmax is None:
+
+                    gene_max = float(
+                        np.max(
+                            expression[np.isfinite(expression)]
+                        )
+                    )
+
+                    if gene_max <= gene_min:
+                        gene_max = gene_min + 1.0
+
+                else:
+
+                    raise ValueError(
+                        f"vmax must exceed vmin for {gene}."
+                    )
+
+            expression_limits[gene] = (
+                gene_min,
+                gene_max
+            )
+
+    # ==========================================================
+    # 8. Expression summary
+    # ==========================================================
+
+    if verbose:
+
+        summary = []
+
+        for gene in genes:
+
+            expression = expression_dict[gene]
+
+            expression = expression[
+                np.isfinite(expression) &
+                valid_coordinates
+            ]
+
+            positive = expression[expression > 0]
+
+            summary.append({
+
+                "Gene": gene,
+
+                "N_cells": len(expression),
+
+                "N_positive": len(positive),
+
+                "Pct_positive": (
+                    100 * len(positive) / len(expression)
+                ),
+
+                "Mean_expression": np.mean(expression),
+
+                "Mean_positive_expression": (
+                    np.mean(positive)
+                    if len(positive) > 0
+                    else np.nan
+                ),
+
+                "Max_expression": np.max(expression),
+
+                "Plot_vmin": expression_limits[gene][0],
+
+                "Plot_vmax": expression_limits[gene][1]
+            })
+
+        summary_df = pd.DataFrame(summary)
+
+        print("=" * 70)
+        print(f"Expression source: {source_name}")
+        print(f"Embedding: {embedding_key}")
+        print(f"Shared colour scale: {shared_color_scale}")
+        print(f"Positive-only percentile: {positive_only}")
+        print("=" * 70)
+
+        print(
+            summary_df.round(4).to_string(index=False)
+        )
+
+    # ==========================================================
+    # 9. Determine UMAP coordinate limits
+    # ==========================================================
+
+    def get_axis_limits(values, padding):
+
+        values = values[np.isfinite(values)]
+
+        lower = np.min(values)
+        upper = np.max(values)
+
+        value_range = upper - lower
+
+        if value_range <= 0:
+            value_range = 1.0
+
+        return (
+            lower - padding * value_range,
+            upper + padding * value_range
+        )
+
+    if shared_limits:
+
+        shared_xlim = (
+            xlim if xlim is not None
+            else get_axis_limits(
+                x[valid_coordinates],
+                axis_padding
+            )
+        )
+
+        shared_ylim = (
+            ylim if ylim is not None
+            else get_axis_limits(
+                y[valid_coordinates],
+                axis_padding
+            )
+        )
+
+    # ==========================================================
+    # 10. Calculate figure dimensions in centimetres
+    # ==========================================================
+
+    n_genes = len(genes)
+
+    if ncols is None:
+        ncols = n_genes
+
+    if not isinstance(ncols, int) or ncols < 1:
+        raise ValueError(
+            "ncols must be a positive integer."
+        )
+
+    ncols = min(ncols, n_genes)
+
+    nrows = math.ceil(n_genes / ncols)
+
+    # Additional width for colour bars
+
+    if colorbar:
+
+        extra_width_cm = (
+            colorbar_gap_cm
+            + colorbar_width_cm
+            + colorbar_space_cm
+        )
+
+    else:
+
+        extra_width_cm = 0
+
+    panel_width_cm = (
+        width_cm + extra_width_cm
+    )
+
+    panel_height_cm = (
+        height_cm + top_cm
+    )
+
+    fig_width_cm = (
+        left_cm
+        + ncols * panel_width_cm
+        + (ncols - 1) * wspace_cm
+        + right_cm
+    )
+
+    fig_height_cm = (
+        bottom_cm
+        + nrows * panel_height_cm
+        + (nrows - 1) * hspace_cm
+    )
+
+    # ==========================================================
+    # 11. Create figure
+    # ==========================================================
+
+    fig = plt.figure(
+        figsize=(
+            fig_width_cm / 2.54,
+            fig_height_cm / 2.54
+        )
+    )
+
+    axes = []
+
+    # ==========================================================
+    # 12. Plot gene expression
+    # ==========================================================
+
+    for i, gene in enumerate(genes):
+
+        row = i // ncols
+        col = i % ncols
+
+        # ------------------------------------------------------
+        # Panel position
+        # ------------------------------------------------------
+
+        x0_cm = (
+            left_cm
+            + col * (panel_width_cm + wspace_cm)
+        )
+
+        y0_cm = (
+            fig_height_cm
+            - (row + 1) * panel_height_cm
+            - row * hspace_cm
+        )
+
+        ax = fig.add_axes([
+            x0_cm / fig_width_cm,
+            y0_cm / fig_height_cm,
+            width_cm / fig_width_cm,
+            height_cm / fig_height_cm
+        ])
+
+        axes.append(ax)
+
+        # ------------------------------------------------------
+        # Extract expression
+        # ------------------------------------------------------
+
+        expression = expression_dict[gene]
+
+        valid = (
+            valid_coordinates &
+            np.isfinite(expression)
+        )
+
+        gene_min, gene_max = expression_limits[gene]
+
+        norm = Normalize(
+            vmin=gene_min,
+            vmax=gene_max,
+            clip=True
+        )
+
+        # ------------------------------------------------------
+        # Non-expressing cells
+        # ------------------------------------------------------
+
+        zero_mask = (
+            valid & (expression == 0)
+        )
+
+        if zero_color is not None:
+
+            ax.scatter(
+
+                x[zero_mask],
+                y[zero_mask],
+
+                s=point_size,
+                c=zero_color,
+
+                alpha=zero_alpha,
+
+                edgecolors="none",
+                linewidths=0,
+
+                rasterized=rasterized,
+                zorder=1
+            )
+
+            expression_mask = (
+                valid & (expression != 0)
+            )
+
+        else:
+
+            expression_mask = valid
+
+        # ------------------------------------------------------
+        # Sort cells by expression
+        # ------------------------------------------------------
+
+        indices = np.where(expression_mask)[0]
+
+        if sort_order:
+
+            indices = indices[
+                np.argsort(
+                    expression[indices],
+                    kind="stable"
+                )
+            ]
+
+        # ------------------------------------------------------
+        # Expressing cells
+        # ------------------------------------------------------
+
+        ax.scatter(
+
+            x[indices],
+            y[indices],
+
+            c=expression[indices],
+
+            cmap=cmap,
+            norm=norm,
+
+            s=point_size,
+            alpha=point_alpha,
+
+            edgecolors="none",
+            linewidths=0,
+
+            rasterized=rasterized,
+            zorder=2
+        )
+
+        # ------------------------------------------------------
+        # Coordinate limits
+        # ------------------------------------------------------
+
+        if shared_limits:
+
+            ax.set_xlim(shared_xlim)
+            ax.set_ylim(shared_ylim)
+
+        else:
+
+            ax.set_xlim(
+                xlim if xlim is not None
+                else get_axis_limits(
+                    x[valid],
+                    axis_padding
+                )
+            )
+
+            ax.set_ylim(
+                ylim if ylim is not None
+                else get_axis_limits(
+                    y[valid],
+                    axis_padding
+                )
+            )
+
+        if equal_aspect:
+
+            ax.set_aspect(
+                "equal",
+                adjustable="box"
+            )
+
+        # ------------------------------------------------------
+        # Gene title
+        # ------------------------------------------------------
+
+        if show_title:
+
+            ax.set_title(
+
+                gene,
+
+                fontsize=title_size,
+                fontweight=title_weight,
+                fontstyle=title_style,
+
+                pad=title_pad
+            )
+
+        # ------------------------------------------------------
+        # UMAP axes
+        # ------------------------------------------------------
+
+        if show_axis:
+
+            ax.set_xlabel(
+                "UMAP1",
+                fontsize=8
+            )
+
+            ax.set_ylabel(
+                "UMAP2",
+                fontsize=8
+            )
+
+            ax.set_xticks([])
+            ax.set_yticks([])
+
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+
+            ax.spines["left"].set_linewidth(0.6)
+            ax.spines["bottom"].set_linewidth(0.6)
+
+        else:
+
+            ax.set_axis_off()
+
+        ax.grid(False)
+
+        # ======================================================
+        # 13. Colour bar
+        # ======================================================
+
+        if colorbar:
+
+            cbar_height_cm = (
+                height_cm * colorbar_height
+            )
+
+            cbar_x_cm = (
+                x0_cm
+                + width_cm
+                + colorbar_gap_cm
+            )
+
+            cbar_y_cm = (
+                y0_cm
+                + (height_cm - cbar_height_cm) / 2
+            )
+
+            cax = fig.add_axes([
+
+                cbar_x_cm / fig_width_cm,
+
+                cbar_y_cm / fig_height_cm,
+
+                colorbar_width_cm / fig_width_cm,
+
+                cbar_height_cm / fig_height_cm
+            ])
+
+            sm = mpl.cm.ScalarMappable(
+                norm=norm,
+                cmap=cmap
+            )
+
+            sm.set_array([])
+
+            cbar = fig.colorbar(
+                sm,
+                cax=cax,
+                orientation="vertical"
+            )
+
+            cbar.outline.set_visible(False)
+
+            cbar.ax.tick_params(
+
+                labelsize=colorbar_tick_size,
+
+                length=2,
+                width=0.5,
+                pad=2
+            )
+
+            cbar.locator = MaxNLocator(
+                nbins=colorbar_n_ticks
+            )
+
+            cbar.update_ticks()
+
+            if colorbar_label is not None:
+
+                cbar.set_label(
+                    colorbar_label,
+                    fontsize=colorbar_label_size,
+                    labelpad=3
+                )
+
+    # ==========================================================
+    # 14. Save figure
+    # ==========================================================
+
+    if save is not None:
+
+        save = Path(save)
+
+        save.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        fig.savefig(
+            save,
+            dpi=dpi,
+            transparent=transparent,
+            facecolor="none" if transparent else "white"
+        )
+
+        if verbose:
+
+            print(f"Saved: {save}")
+
+            print(
+                f"Figure dimensions: "
+                f"{fig_width_cm:.2f} × "
+                f"{fig_height_cm:.2f} cm"
+            )
+
+    # ==========================================================
+    # 15. Show and return
+    # ==========================================================
+
+    if show:
+        plt.show()
+
+    return fig, np.asarray(axes, dtype=object)
 
 
 def plot_adata_stacked_bar(

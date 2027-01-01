@@ -4,6 +4,13 @@ This file records changes to the reusable in-house single-cell RNA-seq
 preprocessing pipelines. All project files are maintained under
 `D:/Xiaonan/CODEX_projects/Inhouse_scripts/Inhouse_scripts`.
 
+## Python gene expression UMAPs
+
+- Added `plot_anndata_gene_umap()` for single-gene and multi-gene panels
+  with configurable expression sources, percentile limits and figure export.
+- Saved the six supplied purple shades as `GENE_UMAP_COLORS` and documented
+  expression sources and shared colour scales in both READMEs.
+
 ## Python gene expression violins by condition
 
 - Added `plot_gene_violin_with_stats()` for single-cell distributions and

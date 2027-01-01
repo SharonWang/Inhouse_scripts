@@ -80,6 +80,18 @@ Plotting
 
 Use plot_anndata_group_umap() for embeddings, plot_adata_stacked_bar() for composition, and plot_seurat_violins() for exploratory cell-level expression. Use plot_gene_expression_by_age() for donor means or plot_at2_age_cell_style() for sample-level AT2 abundance. trim_axs() removes unused subplot axes.
 
+Use plot_anndata_gene_umap() for one panel per gene on adata.obsm["X_umap"].
+The default source is adata.raw.X. Set use_raw=False for adata.X or specify
+a layer to override both. For comparable colour values across panels, use
+
+    fig, axes = plot_anndata_gene_umap(
+        adata, ["Cd74", "H2-Ab1"], use_raw=False,
+        shared_color_scale=True, vmax="p99.5",
+    )
+
+The default GENE_UMAP_COLORS gradient runs from light to dark purple.
+By default each gene has its own colour limits and zeros appear in grey.
+
 Use plot_gene_violin_with_stats() with log-normalized adata.raw.X and
 Seaborn 0.13 or newer. Omit diet_col to colour cells by cell type alone.
 For independent replicates, use unique IDs across conditions, for example

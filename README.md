@@ -54,6 +54,8 @@ Inhouse_scripts/
 
 Use `plot_anndata_group_umap()` for embeddings, `plot_adata_stacked_bar()` for composition, and `plot_seurat_violins()` for exploratory cell-level expression. Use `plot_gene_expression_by_age()` for donor means or `plot_at2_age_cell_style()` for sample-level AT2 abundance. `trim_axs()` removes unused subplot axes.
 
+Use `plot_anndata_gene_umap()` to map continuous gene expression on an existing embedding.
+
 Use `plot_gene_violin_with_stats()` to show single-cell expression and compare independent biological replicates within each cell type.
 
 ### R bulk RNA-seq workflow
@@ -139,6 +141,7 @@ from Python.scRNAseq_preprocessing import (
     AGE_EXPRESSION_COLORS,
     AT2_AGE_GROUP_COLORS,
     DIET_COLORS,
+    GENE_UMAP_COLORS,
     MHCII_GROUP_COLORS,
     WT_CKO_COLORS,
     cluster_expression_summary,
@@ -147,6 +150,7 @@ from Python.scRNAseq_preprocessing import (
     match_genes_to_adata,
     ordmag_filter,
     plot_adata_stacked_bar,
+    plot_anndata_gene_umap,
     plot_anndata_group_umap,
     plot_at2_age_cell_style,
     plot_gene_expression_by_age,
@@ -177,6 +181,7 @@ from Python.scRNAseq_preprocessing import (
 | Exploratory marker analysis | `wilcoxon_am1_vs_am2()` | Runs bidirectional Scanpy Wilcoxon comparisons between two annotated AM groups. | Two-group `AnnData`, complete DE tables, and filtered marker tables. |
 | Differential-expression reporting | `get_scanpy_de_table()` | Adds group means, detection percentages, average expression, and direction to a stored Scanpy marker table. | Annotated and ordered pandas `DataFrame`. |
 | Figure layout | `trim_axs()` | Removes unused Matplotlib axes from a subplot grid. | Flattened array of retained axes. |
+| Gene expression UMAP | `plot_anndata_gene_umap()` | Maps one gene per panel with individual or shared colour limits. | Figure and one plotting axis per gene. |
 | UMAP visualization | `plot_anndata_group_umap()` | Plots one or more categorical UMAP panels, including split and highlight modes. | Figure and axes array. |
 | Composition visualization | `plot_adata_stacked_bar()` | Calculates and plots cell-composition percentages from `adata.obs`. | Figure and axes; optionally the percentage table. |
 | Expression by condition | `plot_gene_violin_with_stats()` | Plots one gene by cell type and optionally compares replicate means between conditions. | Figure, axis, cell table and test table. |
@@ -585,6 +590,25 @@ fig, axs = plt.subplots(2, 2)
 axs = trim_axs(axs, 3)
 ```
 
+#### `plot_anndata_gene_umap(...)`
+
+Start with coordinates in `adata.obsm["X_umap"]`. By default the function
+reads `adata.raw.X`. This example uses `adata.X` and gives each panel the same
+colour scale so a given colour represents the same expression value.
+
+```python
+fig, axes = plot_anndata_gene_umap(
+    adata, ["Cd74", "H2-Ab1"], use_raw=False, ncols=2,
+    shared_color_scale=True, vmax="p99.5", rasterized=True,
+    save="outputs/marker_umaps.pdf",
+)
+```
+
+Specifying `layer="log1p"` overrides `use_raw`. For genes with different
+expression ranges, leave `shared_color_scale=False` to scale each panel
+independently. Set `positive_only=True` to calculate percentiles from positive
+values when available. Zeros remain visible in grey by default.
+
 #### `plot_anndata_group_umap(...)`
 
 Plots categorical annotations stored in `adata.obs` using coordinates from
@@ -689,6 +713,7 @@ With one condition or no comparisons, `stats_df` is empty.
 
 | Palette | Categories and colours | Intended use |
 |---|---|---|
+| `GENE_UMAP_COLORS` | `#E9E2F2`, `#D5CBE8`, `#B39DDB`, `#9067B5`, `#713B96`, `#4A176B` | Low-to-high gene expression on UMAP panels. |
 | `DIET_COLORS` | `LFD: #8FB9C9`, `NCD: #D89AA8`, `HFD: #86B29E` | Condition colours for gene violins. |
 | `AGE_EXPRESSION_COLORS` | `Young: #78B7A3`, `Old: #C17C3B` | Donor-level Young-versus-Old gene-expression plots. |
 | `AT2_AGE_GROUP_COLORS` | `Young: #78B7A3`, `Old: #D98973` | Sample-level young-versus-old AT2 abundance plots. |
